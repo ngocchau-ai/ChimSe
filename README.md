@@ -2,6 +2,8 @@
 
 > *Cánh chim nhỏ ngắm nhìn đại dương.*
 
+[English](README.en.md) | **Tiếng Việt**
+
 ChimSe là thân thể tự trị viết bằng Rust cho một agent: nhận việc, chạy việc trong git worktree cô lập, kiểm chứng cơ học từng bước và ghi lại quỹ đạo có biên nhận. ChimSe không tự làm não; suy luận do một engine model phục vụ.
 
 ## Ưu tiên model local
