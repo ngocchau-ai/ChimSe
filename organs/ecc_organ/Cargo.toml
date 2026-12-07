@@ -1,0 +1,26 @@
+[package]
+name = "vivy-ecc-organ"
+version = "0.1.0"
+edition = "2021"
+authors = ["Ngoc Chau"]
+description = "Vivy-OPC endogenous organ: ECC agents/skills/commands/rules compiled to machine-language (.vecc) with in-process Rust hook policies. Zero MCP, zero Node at runtime."
+license = "MIT"
+
+[lib]
+name = "vivy_ecc_organ"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ecc-organ"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0"
+regex = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "symbols"
+codegen-units = 16
+panic = "abort"

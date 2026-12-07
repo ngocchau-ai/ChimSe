@@ -1,0 +1,29 @@
+[package]
+name = "vivy-re-organ"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+authors = ["Ngoc Chau"]
+description = "Vivy-OPC reverse-engineering organ: the craft-anything engine (formats, disasm, analysis, evidence; 300+ tools) behind Vivy's R0-R3 gate, machine-language tool catalog and 64-byte execution receipts. No MCP, no built-in AI layer."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "vivy_re_organ"
+path = "src/lib.rs"
+
+[[bin]]
+name = "re-organ"
+path = "src/main.rs"
+
+# Lõi dịch ngược lấy thẳng từ craft-anything, khóa đúng commit đã kiểm chứng.
+[dependencies]
+craft-anything-engine = { git = "https://github.com/storytold/craft-anything", rev = "96a37e17da0eeeca0ca3354e35bbbc37fc5c86f1" }
+craft-anything-ai = { git = "https://github.com/storytold/craft-anything", rev = "96a37e17da0eeeca0ca3354e35bbbc37fc5c86f1" }
+craft-anything-setup = { git = "https://github.com/storytold/craft-anything", rev = "96a37e17da0eeeca0ca3354e35bbbc37fc5c86f1" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "symbols"
+codegen-units = 16

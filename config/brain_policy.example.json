@@ -1,0 +1,10 @@
+{
+  "owner_name": "chủ sở hữu",
+  "provider_order": [
+    { "provider_id": "google-gemini", "enabled": true },
+    { "provider_id": "qwen-dashscope", "enabled": true },
+    { "provider_id": "deepseek-direct", "enabled": true }
+  ],
+  "vivy_endpoint": null,
+  "chat_brain": "api"
+}

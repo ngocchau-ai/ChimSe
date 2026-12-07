@@ -1,0 +1,123 @@
+# Vivy_OPC — Kiến trúc hiện hành
+
+**Hiệu lực từ:** 2026-12-04 (mục 2 cập nhật 2026-12-05)
+**Thay thế:** toàn bộ bộ tài liệu cũ `01`–`06` và `VIVY1_*` (lưu nguyên văn ở `docs/archive/`, chỉ để tra lịch sử, không còn là đặc tả).
+
+---
+
+## 1. Mục tiêu
+
+Vivy_OPC là **thân thể** của Vivy: tay chân, giác quan và phòng tập.
+
+- Nhận **task được giao** (desktop, HTTP, Telegram), chạy từng việc trong **git worktree cô lập**.
+- **Kiểm chứng cơ học** từng bước (exit code, test, clippy, schema), không để model tự chấm bài.
+- Sinh **quỹ đạo có biên nhận** phục vụ việc học của Vivy.
+
+Vivy_OPC **không**:
+- tự làm não (suy luận do engine model bên ngoài repo này phục vụ);
+- gọi đường suy luận dense (bị khóa ở tầng bridge);
+- công bố số đo chưa qua cổng kiểm chứng.
+
+## 2. Nguồn suy luận (não)
+
+Thân thể không gắn cứng với một não nào. Mọi lượt suy luận (chat, ticket, gateway, Telegram) hỏi **một** bộ định tuyến duy nhất, `src/brain_router.rs`:
+
+| Tình huống | Não | Ghi chú |
+|---|---|---|
+| Task chủ sở hữu giao, chọn `api` | Gemini / Qwen / DeepSeek theo thứ tự chủ sở hữu đặt | Provider hết gói ngày thì sang provider kế; hết cả thì sang Vivy (ghi nhãn); Vivy chưa sẵn sàng thì ticket chờ. Kết quả **không** tính là điểm Vivy. |
+| Task chủ sở hữu giao, chọn `vivy` | Não Vivy (MoE) | **Đang chờ** engine. Chưa sẵn sàng thì ticket chờ, không giả hoàn thành. |
+| Task thiếu lựa chọn não | — | Không đoán: HTTP trả `400 need_brain_choice`, Telegram hỏi lại, ticket cũ chưa có lựa chọn thì giữ lại. |
+| Không có task (tự trị) | Chỉ Vivy | Vivy chưa sẵn sàng thì tự trị tạm dừng, không dùng API. |
+| — | Dense | **Khóa.** Router trả lỗi nếu cấu hình trỏ tới cổng dense. |
+
+### 2.1. Chọn não theo task
+- Mỗi ticket mang trường `brain` (`api` | `vivy`). Lối vào: `POST /api/v1/dsh/tickets` và `POST /api/v1/opc/assign` (trường `brain` bắt buộc), Telegram `/task api|vivy <việc>` và `/workflow api|vivy <việc>`, dashboard web và desktop (ô chọn não khi giao việc).
+- Việc tạo từ hội thoại (agent tự giao việc, xác nhận qua chat Telegram) đi theo não chat chủ sở hữu đã chọn (`chat_brain`).
+- Bộ điều phối định tuyến **từng ticket** theo trường `brain`; mỗi não được hỏi tối đa một lần mỗi lượt bơm.
+
+### 2.2. Thứ tự provider và gói ngày
+- Chính sách (không chứa khóa) lưu cạnh kho khóa: `brain_policy.json` gồm thứ tự provider, bật/tắt, `chat_brain`, cách xưng hô. Biến môi trường `VIVY_OPC_BRAIN_MODE` ghi đè lựa chọn não của mọi task.
+- `GET /api/v1/brain/policy` trả trạng thái từng provider: `open`, `closed_today` (kèm giờ mở lại), `no_key`, `disabled`, và provider đang dùng. `POST` nhận thứ tự + bật/tắt đầy đủ, từ chối provider lạ hoặc lặp. `POST /api/v1/brain/quota/reopen` mở lại một provider trước giờ reset.
+- `src/quota_tracker.rs` nhận diện lỗi hết gói theo họ provider (Gemini `RESOURCE_EXHAUSTED`, DashScope `Throttling.AllocationQuota`, DeepSeek `Insufficient Balance`) và đóng provider tới mốc reset hằng ngày (Gemini 08:00 UTC, Qwen/DeepSeek 16:00 UTC). Lượt chat chuyển ngay sang provider kế; ticket được trả về hàng đợi, không bị đánh dấu xong. Trạng thái giữ qua lần khởi động lại (`config/provider_quota_state.json`, không chứa khóa).
+- Desktop (tab Cài đặt) và dashboard web (cửa sổ Tùy chọn API) cùng sửa chính sách này: đổi thứ tự, bật/tắt, xem trạng thái gói ngày, thử kết nối.
+
+### 2.3. Quyền bộ nhớ
+- Mỗi bản ghi bộ nhớ mới mang nguồn tạo `origin`: `vivy`, `api:<provider>` hoặc `human`, kèm task (bảng `dsh_memory_origin`). Bản ghi cũ chưa có nguồn tính là `vivy`. Bài học chưng cất kế thừa nguồn của quỹ đạo gốc.
+- Vivy đọc toàn bộ. Não API chỉ đọc vùng chung `api:*` cộng phạm vi chủ sở hữu cấp (bảng `memory_grants`: theo task, theo chủ đề, hoặc toàn bộ; cấp/thu hồi qua `/api/v1/memory/grants`).
+- Áp dụng khi nạp ký ức vào prompt, khi tìm FTS5/playbook, và ở công cụ đọc file: não API không mở được `memory/` khi chưa được cấp. `src/memory_gate.rs` giữ luật; lỗi khi tra quyền tính là "không cho" (fail closed).
+- Giới hạn đã biết: lệnh shell trong worktree chưa bị cổng này chặn.
+
+### 2.4. Ghi nhận mỗi lượt
+- Gateway OpenAI-compatible trả `vivy_agent_telemetry` mỗi lượt: `brain_source`, provider/model, token, nhãn điểm `score_label` (`api_run` | `vivy_moe`).
+- Lượt chat lưu provider đã trả lời (kể cả sau khi xoay vì hết gói); khi router bỏ qua một nguồn, log `[brain_router]` ghi nguồn bị bỏ qua và lý do (`fallback_from`).
+- Khóa API nằm trong `config/api_vault.conf` (không commit).
+
+## 3. Thân thể hiện có
+
+Cột "Trạng thái" chỉ ghi những gì có bằng chứng. "Có unit test" ≠ "đã chạy thật đầu-cuối".
+
+| Năng lực | Module chính | Trạng thái |
+|---|---|---|
+| Tiếp nhận sự kiện `off` / `observe` / `auto`, chống trùng, gom lô | `gateway.rs`, `dsh_store.rs` | Có unit test. Chưa kiểm toán E2E. |
+| Bể worker `N+1` (1 slot ưu tiên cho người), tự đẩy lệnh > 5 s xuống nền | `dsh_worker_pool.rs` | Có unit test. Chưa kiểm toán E2E. |
+| Worktree cô lập + biên nhận bước | `foundry_locks.rs` | Có unit test. Chưa kiểm toán E2E. |
+| Vòng lặp công cụ nhiều lượt (đọc / vá / chạy / kiểm) | `agent_loop.rs` | Có unit test. Chưa kiểm toán E2E với API. |
+| Gác phiên: đọc-trước-ghi, vá khớp duy nhất | `session_guard.rs` | Có unit test. |
+| Kho công cụ ngủ đông (FTS5) | `deferred_tools.rs` | Có unit test. |
+| Bộ nhớ bền SQLite WAL + FTS5, chưng cất bài học | `dsh_store.rs`, `dsh_distiller.rs` | Có unit test. Chưa kiểm khôi phục sau restart. |
+| Tường lửa `PASSIVE_DATA`, cổng xác thực HTTP | `security.rs` | Có unit test. |
+| Giác quan OS / web không cần API | `body_organs/`, `web_organ.rs`, `setup_probe.rs` | Có unit test. |
+| Mục tiêu → Kế hoạch → Nhiệm vụ, giao cho agent | `opc_goals.rs`, `desktop/` | Mới. Có lỗi đã biết (giao lặp tạo ticket trùng). |
+| Telegram, swarm, radar, bộ biên dịch VMC, boardroom | các module cùng tên | Có code. Chưa kiểm toán. |
+| Phòng tập kiểm chứng | `arenas/sandbox_truth/` | Có. |
+
+Số liệu gán cứng chưa đo được đăng ký và gắn nhãn tại `src/fabricated_stats.rs`. Không trích dẫn các số đó như kết quả.
+
+## 4. Mục tiêu giữ lại
+
+### 4.1. Kiến trúc chuyên gia
+
+- **Chuyên gia** = đơn vị trong **map chuyên gia đo được** của model (không phải persona gán sẵn bằng prompt).
+- **Phòng ban** = nhóm các chuyên gia đó theo miền.
+- Map bắt đầu **tĩnh** (định nghĩa ban đầu), sau đó **động**: chỉ thay đổi theo hiệu quả đo thật, mọi thay đổi qua sổ kiểm toán có phiên bản.
+- Luồng gọi: chuyên gia **giao tiếp** nhận và phân loại → chuyên gia **phân tích nhiệm vụ** → chuyên gia thực thi. Tài nguyên hạn chế thì chạy tuần tự; dư tài nguyên thì nhân bản lõi.
+- **Maker ≠ Checker:** chuyên gia làm không bao giờ tự nghiệm thu; verifier chạy ở tiến trình riêng.
+- Điểm chuyên gia chỉ tính từ kết quả kiểm chứng cơ học (tỷ lệ đạt lần đầu, độ chính xác gọi công cụ, phạt nhánh cụt, chi phí token).
+
+### 4.2. Tự trị 5 nấc
+
+Khi hàng đợi task được giao trống và ngân sách còn, thân thể trượt qua 5 nấc:
+
+| Nấc | Việc |
+|:-:|---|
+| 1 | Hoàn thành chuỗi task được giao. |
+| 2 | Rà soát và tối ưu cái vừa làm (độ trễ, số bước, lỗi lặp). |
+| 3 | Mở nhánh thử nghiệm mới, so sánh A/B có số đo với bản hiện hành. |
+| 4 | "Dreaming": chưng cất bài học từ quỹ đạo đã kiểm chứng vào bộ nhớ. |
+| 5 | Dựng sẵn nhiệm vụ nháp trong worktree cô lập để chủ sở hữu duyệt. |
+
+Ràng buộc bắt buộc:
+- Dừng khi chạm trần token / chi phí (`BudgetAndQuotaGovernor`).
+- Việc mới mặc định ở chế độ `observe`; chỉ lên `auto` khi đã được duyệt.
+- Mọi thao tác rủi ro cao (cài đặt hệ thống, xóa dữ liệu thật, phát hành, chi tiền) dừng ở checkpoint chờ chủ sở hữu.
+- Nấc 1–5 không bao giờ tự merge hay phát hành.
+
+## 5. Đã loại bỏ khỏi mục tiêu
+
+Các phần dưới đây từng có trong bộ tài liệu cũ và **không còn là mục tiêu**. Code liên quan (nếu có) sẽ được gỡ sau khi kiểm toán xác định phần nào thực sự không dùng, kèm đánh giá ảnh hưởng và test.
+
+- Hiến chương công ty Ngày 0 và danh mục sản phẩm thương mại (B2B / SaaS) gắn cứng.
+- Giao thức "Cognitive Bytecode DSL" qua API và header tự nhận thức 3 trục.
+- Lò chưng cất hàng loạt 200+ persona / 1.900+ skill sang `.vskill`; bảng "< 80 Đại Chuyên Gia" gán định.
+- Đấu trường A/B/C cho repo ngoài, quy trình hấp thụ repo hàng tuần.
+- Đăng nhập passkey phần cứng (cổng xác thực HTTP hiện có vẫn giữ).
+- Các mục tiêu benchmark và số liệu hiệu năng không có biên nhận.
+
+## 6. Kiểm toán thân thể
+
+Đang chuẩn bị: kiểm toán đầu-cuối toàn bộ năng lực ở mục 3 bằng API ngoài, với mục tiêu và nhiệm vụ thật. Báo cáo sẽ ghi PASS / FAIL / PARTIAL cho từng năng lực kèm bằng chứng. Mục 3 sẽ được cập nhật theo kết quả.
+
+## 7. Cổng chất lượng
+
+- `cargo test --all-targets` và `cargo clippy --all-targets -- -D warnings`.
+- Mỗi kết luận "hoạt động" phải có bằng chứng tái lập được.

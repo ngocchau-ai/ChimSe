@@ -1,0 +1,63 @@
+# Rust / Cargo
+target/
+**/*.rs.bk
+
+# Python / Compiler scripts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+
+# Raw external repositories (isolated before distillation into DB#1)
+vendor_raw/*
+!vendor_raw/.gitkeep
+
+# Temporary & runtime scratch
+.gstack/
+scratch/
+tmp/
+*.tmp
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local secrets, runtime SQLite WAL & session leases (Never commit API keys or hardware tokens)
+.env
+config/api_vault.conf
+config/admin_token.secret
+config/telegram_gateway.json
+*.bak-2brain-*
+worktrees/
+memory/telegram_outbox/
+memory/watchdog_reports/
+memory/dreaming_queue/
+memory/endogenous_db/*.bin
+memory/endogenous_db/*.vmc
+memory/endogenous_db/*.log
+*.conf
+*.secret
+*.key
+*.pem
+*.lease
+memory/dsh_state.sqlite3
+memory/dsh_state.sqlite3-shm
+memory/dsh_state.sqlite3-wal
+target_opc/
+desktop/target_wgpu/
+desktop/patch/
+desktop/*.png
+
+# Generated outputs (knowledge graph, vivy27 lane receipts)
+graphify-out/
+memory/vivy27/
+
+# Owner brain policy (local, no keys); template: config/brain_policy.example.json
+config/brain_policy.json
+memory/backups/
+config/provider_quota_state.json
+config/provider_quota_state.tokens.json

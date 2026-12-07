@@ -1,0 +1,80 @@
+{
+  "schema_version": "vivy1_nps_coder_criteria_v1",
+  "owner": "Vivy-1",
+  "architect_supervisor": "supervisor",
+  "mission_id": "MISSION_01_SUPER_CODER_VIVY_OPC",
+  "evaluation_policy": {
+    "mode": "TwoLayerOutcomeOnly",
+    "max_passes": 2,
+    "pass_1_precision_bits": 2,
+    "pass_2_replay_precision_bits": 8,
+    "thresholds": {
+      "min_nps_quality_bp": 8000,
+      "max_repetition_bp": 1500,
+      "max_replays_before_dream": 1,
+      "require_mechanical_verify": true
+    },
+    "actions": {
+      "on_pass": "ACCEPT_AND_MINT_RECEIPT",
+      "on_pass_1_fail": "REPLAY_AT_8BIT_WITH_DIAGNOSTICS",
+      "on_pass_2_fail": "TRIGGER_DREAMING_SELF_REORG_AND_CRYSTALLIZE_3PLUS1_MEMORY"
+    },
+    "scoring_rubric_bp": {
+      "correctness_and_edge_cases": 3000,
+      "mechanical_verification": 2500,
+      "zero_regression": 1500,
+      "code_cleanliness_and_safety": 1500,
+      "diff_minimalism": 1000,
+      "non_repetition_and_coherence": 500
+    }
+  },
+  "benchmarks": {
+    "swe_bench_verified": {
+      "frontier_reference_pct": [65.0, 75.0],
+      "stage_1_target_pct": 15.0,
+      "stage_2_target_pct": 40.0,
+      "stage_3_target_pct": 65.0
+    },
+    "livecodebench": {
+      "frontier_reference_pct": [65.0, 78.0],
+      "stage_1_target_pct": 25.0,
+      "stage_2_target_pct": 50.0,
+      "stage_3_target_pct": 70.0
+    },
+    "humaneval_plus": {
+      "frontier_reference_pct": [86.0, 92.0],
+      "stage_1_target_pct": 70.0,
+      "stage_2_target_pct": 82.0,
+      "stage_3_target_pct": 90.0
+    },
+    "mbpp_plus": {
+      "frontier_reference_pct": [78.0, 86.0],
+      "stage_1_target_pct": 65.0,
+      "stage_2_target_pct": 76.0,
+      "stage_3_target_pct": 84.0
+    },
+    "aider_polyglot": {
+      "frontier_reference_pct": [70.0, 85.0],
+      "stage_1_target_pct": 20.0,
+      "stage_2_target_pct": 50.0,
+      "stage_3_target_pct": 75.0
+    },
+    "terminal_bench": {
+      "frontier_reference_pct": [40.0, 60.0],
+      "stage_1_target_pct": 20.0,
+      "stage_2_target_pct": 40.0,
+      "stage_3_target_pct": 55.0
+    },
+    "rust_systems_ratchet_gate": {
+      "required_clippy_warnings": 0,
+      "required_test_pass_pct": 100.0,
+      "required_regression_count": 0
+    }
+  },
+  "watchdog": {
+    "report_interval_minutes": 60,
+    "stall_alert_minutes": 60,
+    "ledger_path": "memory/coder_mission_ledger.json",
+    "reports_dir": "memory/watchdog_reports"
+  }
+}

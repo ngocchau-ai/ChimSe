@@ -1,0 +1,123 @@
+{"fn":"isProtectedConfigPath","args":[{"a":{"b":"c"}}],"error":"The \"path\" argument must be of type string. Received an instance of Object","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[0],"error":"The \"path\" argument must be of type string. Received type number (0)","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":["x"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[{}],"error":"The \"path\" argument must be of type string. Received an instance of Object","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[{"a":"b"}],"error":"The \"path\" argument must be of type string. Received an instance of Object","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[null],"error":"The \"path\" argument must be of type string. Received null","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[["a",1]],"error":"The \"path\" argument must be of type string. Received an instance of Array","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[[]],"error":"The \"path\" argument must be of type string. Received an instance of Array","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[true],"error":"The \"path\" argument must be of type string. Received type boolean (true)","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"error":"The \"path\" argument must be of type string. Received an instance of Object","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"error":"The \"path\" argument must be of type string. Received an instance of Object","error_type":"TypeError","post":true}
+{"fn":"isProtectedConfigPath","args":[[3,1,2]],"error":"The \"path\" argument must be of type string. Received an instance of Array","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[{"a":"b"}],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[{"a":{"b":"c"}}],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[[]],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[0],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[{}],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[null],"error":"Cannot read properties of null (reading 'replace')","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":["x"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":[true],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[["a",1]],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isSuspiciousDocPath","args":[[3,1,2]],"error":"filePath.replace is not a function","error_type":"TypeError","post":true}
+{"fn":"isGitPushCommand","args":[0],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[true],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[["a",1]],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[{}],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[{"a":"b"}],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["x"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[[]],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[{"a":{"b":"c"}}],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[null],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":[[3,1,2]],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["/repo/.eslintrc.js"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["src/.ESLINTRC.JS"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":[".prettierrc"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["a/b/eslint.config.base.mjs"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["eslint.config.mjs"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["ESLint.Config.Shared.TS"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["x/.prettierrc.shared.json5"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":[".stylelintrc.local.toml"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["vite.config.ts"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["tsconfig.json"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["pyproject.toml"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["ruff.toml"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["biome.json"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["biome.config.json"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["/a/b/"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["/"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[""],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[".eslintrc."],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[".eslintrc..js"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["eslint.config.js/"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["C:\\repo\\.eslintrc.js"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["dir\\eslint.config.js"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[".marKdownlintrc"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["commitlint.config.cjs"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["oxlint.config.ts"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["commitlint.json"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[".markdownlint-cli2.yaml"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":[".eslintignore"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["README.md"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["eslint.config.my_x-1.cts"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["eslint.config.é.js"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["prettier.config..js"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":[".prettierrc.yaml"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":[".PRETTIERRC"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["Prettier.config.js"],"ok":true,"post":true}
+{"fn":"isProtectedConfigPath","args":["eslint.configjs"],"ok":false,"post":true}
+{"fn":"isProtectedConfigPath","args":["x/.eslintrc.json\n"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["NOTES.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["TODO.txt"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["notes.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["src/TODO.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["docs/TODO.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["a/docs/WIP.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["mydocs/WIP.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["skills/x/DRAFT.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":[".claude/NOTES.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["C:\\proj\\SCRATCH.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["C:\\proj\\docs\\SCRATCH.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["TODO.md.bak"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["TODO.MD"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["memory/DEBUG.txt"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["WIP.md/"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["/abs/SPIKE.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["x/benchmarks2/TEMP.md"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":["x/templates/TEMP.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["README.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":[""],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["TODO.md\n"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["BRAINSTORM.txt"],"ok":true,"post":true}
+{"fn":"isSuspiciousDocPath","args":[".history/WIP.md"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["docs"],"ok":false,"post":true}
+{"fn":"isSuspiciousDocPath","args":["docs/"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git push"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git push origin main"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git  push"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git\tpush"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git push"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git﻿push"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["gitpush"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git pushed"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git push-x"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["mygit push"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["my_git push"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["agit push"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git-push"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git\npush"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["echo hi && git push --force"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git status"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["GIT PUSH"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git pusher"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git push_"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git pushé"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["git　push"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":[" git push "],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["gitpush"],"ok":false,"post":true}
+{"fn":"isGitPushCommand","args":["git push;"],"ok":true,"post":true}
+{"fn":"isGitPushCommand","args":["x=git push"],"ok":true,"post":true}
