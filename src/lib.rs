@@ -30,6 +30,7 @@ pub mod deferred_tools;
 pub mod dsh_distiller;
 pub mod dsh_store;
 pub mod dsh_worker_pool;
+pub mod expert_map;
 pub mod fabricated_stats;
 pub mod ecc_organ_bridge;
 pub mod foundry_locks;

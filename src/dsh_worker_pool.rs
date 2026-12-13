@@ -1154,10 +1154,14 @@ impl DshAsyncWorkerPool {
                 !(v == "0" || v.eq_ignore_ascii_case("false"))
             })
             .unwrap_or(true);
+        let sqlite_path: PathBuf = sqlite_path.into();
+        if let Ok(conn) = crate::expert_map::open(&sqlite_path) {
+            let _ = crate::expert_map::ensure_tables(&conn);
+        }
         Arc::new(Self {
             slots: DshWorkerSlots::new(max_normal_workers),
             bg_shells: Arc::new(BackgroundShellRegistry::new()),
-            sqlite_path: sqlite_path.into(),
+            sqlite_path,
             workspace_root: ws_root,
             worktrees_root: wt_root,
             wal_journal_path: wal_path,
@@ -2738,12 +2742,37 @@ impl DshAsyncWorkerPool {
             ""
         };
 
-        let recalled_playbooks = crate::dsh_distiller::recall_verified_playbooks_block(
-            &self.sqlite_path,
-            &crate::memory_gate::MemoryReader::api(Some(&ticket.id)),
-            &format!("{} {} {}", ticket.mandate.scope, ticket.title, prompt_text),
-            2,
-        );
+        // Expert map (docs §4.1): the measured map picks which worker setup takes this ticket.
+        let ticket_text = format!("{} {} {}", ticket.mandate.scope, ticket.title, prompt_text);
+        let expert = crate::expert_map::open(&self.sqlite_path).ok().and_then(|conn| {
+            let map = crate::expert_map::ExpertMap::load(&self.workspace_root);
+            crate::expert_map::assign(
+                &conn,
+                &map,
+                &ticket.id,
+                &creds.model_name,
+                &ticket_text,
+                crate::dsh_store::now_epoch_ms(),
+            )
+            .map_err(|e| eprintln!("[expert_map] {}: no expert assigned: {e}", ticket.id))
+            .ok()
+        });
+        if let Some(a) = expert.as_ref() {
+            eprintln!("[expert_map] {}: {} ({})", ticket.id, a.expert.id, a.source);
+        }
+        let playbook_limit = expert
+            .as_ref()
+            .map_or(crate::expert_map::FALLBACK_PLAYBOOK_LIMIT, |a| a.expert.playbook_limit);
+        let recalled_playbooks = if playbook_limit == 0 {
+            String::new()
+        } else {
+            crate::dsh_distiller::recall_verified_playbooks_block(
+                &self.sqlite_path,
+                &crate::memory_gate::MemoryReader::api(Some(&ticket.id)),
+                &ticket_text,
+                playbook_limit,
+            )
+        };
 
         let sys_prompt = format!(
             "Bạn là worker của Vivy, làm việc \"{}\" (phạm vi {}) trong một worktree riêng.{}\n\
@@ -2869,6 +2898,20 @@ impl DshAsyncWorkerPool {
                 } else {
                     None
                 };
+                if let Some(passed) = first_pass_verdict {
+                    if let Ok(conn) = crate::expert_map::open(&self.sqlite_path) {
+                        let o = crate::expert_map::TicketOutcome {
+                            first_pass: passed,
+                            tool_ok: outcome.tool_traces.iter().filter(|t| t.ok).count() as u32,
+                            tool_total: outcome.tool_traces.len() as u32,
+                            deadends: outcome.deadend_traps.len() as u32,
+                            tokens: ticket_toks,
+                        };
+                        if let Err(e) = crate::expert_map::record_outcome(&conn, &ticket.id, o, crate::dsh_store::now_epoch_ms()) {
+                            eprintln!("[expert_map] {}: outcome not recorded: {e}", ticket.id);
+                        }
+                    }
+                }
                 if let (Some(passed), Some(brain)) = (first_pass_verdict, ticket.brain) {
                     if let Ok(conn) = rusqlite::Connection::open(&self.sqlite_path) {
                         let at_ms = crate::dsh_store::now_epoch_ms();
@@ -3550,6 +3593,8 @@ pub struct IdleMechanicsReport {
     pub certified: usize,
     /// Tier 3: experiments measured.
     pub ab_measured: Vec<crate::idle_autonomy::AbRecord>,
+    /// Expert map changes written to the ledger this pass (docs §4.1).
+    pub expert_changes: Vec<crate::expert_map::LedgerRow>,
 }
 
 /// Longest a measuring command may run on one side of an A/B.
@@ -3578,9 +3623,16 @@ fn run_idle_mechanics(
     rep.distilled = d.processed;
     rep.certified = d.certified;
 
+    // Expert map: re-rank from measured verdicts (no API call); each change is a ledger row.
+    let conn = crate::expert_map::open(sqlite)?;
+    rep.expert_changes =
+        crate::expert_map::rebalance(&conn, &crate::expert_map::ExpertMap::load(ws), now_epoch_ms())?;
+    for r in &rep.expert_changes {
+        eprintln!("[idle] expert map v{}: {} {} for {} ({})", r.version, r.change, r.expert_id, r.model, r.evidence);
+    }
+
     // Tier 3 measure: once an experiment ticket's run has ended.
     let Some(gate) = gate else { return Ok(rep) };
-    let conn = rusqlite::Connection::open(sqlite).map_err(|e| e.to_string())?;
     let store = DshDomainStore::open(sqlite)?;
     for exp_tkt in crate::idle_autonomy::experiments_without_ab(&conn)? {
         let Some(t) = store.get_ticket(&exp_tkt)? else { continue };
@@ -4181,7 +4233,13 @@ mod tests {
     /// never B's, although both match the same recall query.
     #[test]
     fn test_integration_two_tasks_on_one_api_model_do_not_read_each_other() {
-        let (_tmp, db_path, pool) = contract_test_pool("xread");
+        let (tmp, db_path, pool) = contract_test_pool("xread");
+        // Both tickets get an expert that recalls playbooks (the seed would spread them over
+        // a recalling and a lean expert).
+        let mut map = crate::expert_map::ExpertMap::seed();
+        map.experts.retain(|e| e.playbook_limit > 0);
+        fs::create_dir_all(tmp.join("config")).unwrap();
+        fs::write(tmp.join(crate::expert_map::MAP_REL_PATH), serde_json::to_string(&map).unwrap()).unwrap();
         let api = crate::brain_router::TaskBrain::Api;
         let a = pool.enqueue_background_ticket("Parser cấu hình (việc A)", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
         let b = pool.enqueue_background_ticket("Parser cấu hình (việc B)", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
@@ -4279,6 +4337,22 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM dsh_measurement WHERE key LIKE 'profile.%'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(profile_rows, 0, "no profile score is written by the worker pool");
+        // Expert map: the ticket had one expert for both runs, and only the first verdict is
+        // filed under it, with the first run's tool calls.
+        let (assigned, expert): (i64, String) = conn
+            .query_row("SELECT COUNT(*), MAX(expert_id) FROM dsh_expert_assignment", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(assigned, 1);
+        let (rows, first_pass, tools, model, row_expert): (i64, i64, i64, String, String) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(first_pass), MAX(tool_total), MAX(model), MAX(expert_id) FROM dsh_expert_outcome",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!((rows, first_pass, model.as_str()), (1, 0, "mock-model"));
+        assert!(tools >= 1, "the first run's tool calls are counted");
+        assert_eq!(row_expert, expert);
     }
 
     /// Recovery: a worker dies mid-run (its process is gone: no heartbeat, not live here).

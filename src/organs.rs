@@ -2034,6 +2034,12 @@ impl ApiProviderVault {
                                     .and_then(|rest| rest.split('`').next())
                                 {
                                     let _ = crate::measurement::link_ticket_profile(&conn, tid, slot);
+                                    let _ = crate::expert_map::note_router_department(
+                                        &conn,
+                                        tid,
+                                        disp.division.code(),
+                                        crate::dsh_store::now_epoch_ms(),
+                                    );
                                 }
                             }
                         }

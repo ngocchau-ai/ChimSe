@@ -23,6 +23,7 @@ ChimSe được thiết kế để chạy với **model local** trên chính má
 - Hạn mức phía client cho từng khóa API: theo phút, theo ngày và tổng token cả vòng đời (lưu bền, đóng an toàn khi tệp đếm hỏng).
 - Số đo thật, không gán sẵn: điểm hồ sơ (FPY, TEI, TEA, EPS) chỉ hiện khi đủ mẫu từ kiểm chứng cơ học; thiếu mẫu thì ghi "chưa đo".
 - Tự trị khi hàng đợi trống, theo nấc: rà lại việc vừa làm, thử đề xuất trên nhánh riêng có đo A/B, chưng cất bài học, soạn nhiệm vụ nháp. Không tự merge; giới hạn bởi công tắc, khoảng cách tối thiểu và số lần mỗi ngày.
+- Map chuyên gia đo được: mỗi việc vào một phòng ban, giao cho một cách cấu hình worker; chuyên gia được xếp lại theo kết quả kiểm chứng thật, mỗi thay đổi ghi vào sổ có phiên bản (`GET /api/v1/dsh/experts`).
 - Ứng dụng desktop (egui): Mục tiêu → Kế hoạch → Nhiệm vụ, nối tới daemon cục bộ.
 
 ## Cấu trúc thư mục

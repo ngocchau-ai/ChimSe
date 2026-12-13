@@ -1226,6 +1226,25 @@ fn run_vps_sovereign_daemon(
                 return;
             }
 
+            // Expert map: departments, experts, measured scores, ledger (`GET /api/v1/dsh/experts`)
+            if first_line.starts_with("GET /api/v1/dsh/experts") {
+                let json_body = match vivy_opc_core::expert_map::open(&conn_pool.sqlite_path) {
+                    Ok(c) => vivy_opc_core::expert_map::render_json(
+                        &c,
+                        &vivy_opc_core::expert_map::ExpertMap::load(&conn_pool.workspace_root),
+                    ),
+                    Err(e) => serde_json::json!({ "status": "error", "error": e }).to_string(),
+                };
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_body.len(),
+                    json_body
+                );
+                let _ = stream.write_all(http_resp.as_bytes());
+                let _ = stream.flush();
+                return;
+            }
+
             // Lock-free Rust-DSH Distilled Empirical Playbooks (`GET /api/v1/dsh/lessons`)
             if first_line.starts_with("GET /api/v1/dsh/lessons") {
                 let json_body =

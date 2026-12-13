@@ -84,6 +84,16 @@ Số liệu gán cứng chưa đo được đăng ký và gắn nhãn tại `src
 - **Maker ≠ Checker:** chuyên gia làm không bao giờ tự nghiệm thu; verifier chạy ở tiến trình riêng.
 - Điểm chuyên gia chỉ tính từ kết quả kiểm chứng cơ học (tỷ lệ đạt lần đầu, độ chính xác gọi công cụ, phạt nhánh cụt, chi phí token).
 
+Đã có trong code (`src/expert_map.rs`):
+- Phòng ban: 6 khối sẵn có (`DIV01`…`DIV06`). Ticket vào phòng ban do router chat chọn khi mở việc; không có thì theo từ khóa trong nội dung việc.
+- Chuyên gia: một cách cấu hình worker trong phòng ban, không phải persona. Map tĩnh ban đầu có 2 chuyên gia mỗi phòng: `playbooks` (worker được nhắc 2 playbook đã kiểm chứng, như trước) và `lean` (không nhắc playbook). Chủ sở hữu có thể thay map bằng `config/expert_map.json`.
+- Giao việc: chuyên gia nào trong phòng chưa đủ `min_samples` (mặc định 5) kết quả với model đang chạy thì được giao trước, để mọi chuyên gia đều được đo; đủ rồi thì giao chuyên gia được ưu tiên. Ticket chạy lại giữ nguyên chuyên gia.
+- Kiểm: Audit Gate chạy lệnh kiểm do Vivy đặt trong tiến trình riêng, nên chuyên gia làm không tự nghiệm thu.
+- Điểm theo chuyên gia và theo model: tỷ lệ đạt lần đầu, tỷ lệ gọi công cụ thành công, nhánh cụt, token so với trung vị phòng ban; gộp bằng cùng công thức EPS của hồ sơ chuyên gia.
+- Map động: mỗi lần rảnh, thân thể xếp lại theo điểm đo (không gọi API): chuyên gia điểm cao nhất được ưu tiên, chuyên gia kém hơn từ 1500 điểm cơ sở trở lên bị cho nghỉ (không bao giờ cho nghỉ người cuối cùng). Mỗi thay đổi là một dòng có số phiên bản trong `dsh_expert_ledger`.
+- Xem map, điểm và sổ: `GET /api/v1/dsh/experts`.
+- Chưa có: nhân bản lõi khi dư tài nguyên; hồ sơ chuyên gia cũ (`MasterProfileSlot`, dựng từ persona) vẫn còn để gắn nhãn.
+
 ### 4.2. Tự trị 5 nấc
 
 Khi hàng đợi task được giao trống và ngân sách còn, thân thể trượt qua 5 nấc:
