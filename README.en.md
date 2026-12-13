@@ -49,7 +49,15 @@ cargo clippy --all-targets -- -D warnings
 - The local HTTP daemon listens on `127.0.0.1:3000` by default; status and control routes require authentication (admin token stored in `config/admin_token.secret`).
 - Copy `config/brain_policy.example.json` to `config/brain_policy.json` to configure provider order, quota limits, and idle self-initiation policy.
 - API keys belong in `config/api_vault.conf` (listed in `.gitignore`; never commit secrets).
-- Some tests reference local fixtures (e.g., `DB#1` memory snapshots or local source archives under `vendor_raw/`) that are omitted from this public repository and will report missing files if absent.
+- Some tests reference local fixtures (e.g., `DB#1` memory snapshots or local source archives under `vendor_raw/`) that are omitted from this public repository and will report missing files if absent. On a clean machine (13 December 2026): 271 tests pass, 22 fail; 21 of those miss DB#1 or memory files, 1 misses a system command in the sandbox (exit code 127).
+
+## Running with a local model via Cautreo
+
+ChimSe talks to its engine over an OpenAI-style API, so it runs with `cautreo-server` from [Cautreo](https://github.com/ngocchau-ai/Cautreo) (the Rust engine) on the same machine.
+
+- **Lean prompts for capable models.** The 13 December 2026 cleanup cut the system prompt and tool schemas from 7.4 KB to 3.4 KB; the first call went from 2655 to 1263 tokens.
+- **Keep the system prompt byte-for-byte stable between turns.** `cautreo-server` shares a prompt prefix cache across requests and reuses only an exact prefix. Measured on Qwen4-35B-A3B 2-bit under a 6 GB RAM cap: six chat requests on one 1.35k-token system prompt went from 464 s to 97 s. A clock or counter in the system prompt defeats this.
+- **Known limits.** The 1-bit Qwen4-35B-A3B file (IQ1_S) is too weak: it made no tool calls in ChimSe. The 2-bit file (IQ2_XXS) passes a 32k-token needle test (about 38 min on 4 vCPU), but has **not been tried** with ChimSe's tool loop.
 
 ## Ecosystem & Technical Report
 

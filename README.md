@@ -49,7 +49,15 @@ cargo clippy --all-targets -- -D warnings
 - Daemon HTTP mặc định nghe ở `127.0.0.1:3000`; các tuyến trạng thái và điều khiển đều yêu cầu xác thực (khóa quản trị sinh trong `config/admin_token.secret`).
 - Sao chép `config/brain_policy.example.json` thành `config/brain_policy.json` để đặt thứ tự nhà cung cấp, hạn mức và chế độ tự trị.
 - Khóa API đặt trong `config/api_vault.conf` (đã nằm trong `.gitignore`, không commit).
-- Một số test cần dữ liệu cục bộ (ảnh bộ nhớ DB#1, kho nguồn trong `vendor_raw/`) không đi kèm repo; khi thiếu, các test đó sẽ báo không tìm thấy tệp.
+- Một số test cần dữ liệu cục bộ (ảnh bộ nhớ DB#1, kho nguồn trong `vendor_raw/`) không đi kèm repo; khi thiếu, các test đó sẽ báo không tìm thấy tệp. Trên máy sạch (13/12/2026): 271 test đạt, 22 đỏ; 21 trong số đó do thiếu DB#1 hoặc tệp bộ nhớ, 1 do thiếu một lệnh hệ thống trong sandbox (mã thoát 127).
+
+## Chạy với model local qua Cautreo
+
+ChimSe gọi engine qua API kiểu OpenAI, nên chạy được với `cautreo-server` của [Cautreo](https://github.com/ngocchau-ai/Cautreo) (bản Rust) trên cùng máy.
+
+- **Prompt gọn cho model mạnh.** Bản tinh gọn 13/12/2026 rút prompt hệ thống và schema công cụ từ 7,4 KB xuống 3,4 KB; lượt gọi đầu từ 2655 xuống 1263 token.
+- **Giữ prompt hệ thống y hệt từng byte giữa các lượt.** `cautreo-server` dùng chung bộ đệm tiền tố prompt cho mọi yêu cầu; chỉ phần đầu khớp chính xác mới được dùng lại. Đo trên Qwen4-35B-A3B 2-bit, RAM giới hạn 6 GB: 6 lượt chat chung một prompt hệ thống 1,35k token từ 464 s còn 97 s. Một dòng giờ hay bộ đếm trong prompt hệ thống sẽ làm hỏng điều này.
+- **Giới hạn đã biết.** Qwen4-35B-A3B bản 1-bit (IQ1_S) quá yếu: không gọi được công cụ nào trong ChimSe. Bản 2-bit (IQ2_XXS) trả lời đúng bài tìm mã ẩn ở 32k token (khoảng 38 phút trên 4 vCPU), nhưng **chưa được thử** với vòng lặp công cụ của ChimSe.
 
 ## Giấy phép
 

@@ -68,7 +68,7 @@ Cột "Trạng thái" chỉ ghi những gì có bằng chứng. "Có unit test" 
 | Tường lửa `PASSIVE_DATA`, cổng xác thực HTTP | `security.rs` | Có unit test. |
 | Giác quan OS / web không cần API | `body_organs/`, `web_organ.rs`, `setup_probe.rs` | Có unit test. |
 | Mục tiêu → Kế hoạch → Nhiệm vụ, giao cho agent | `opc_goals.rs`, `desktop/` | Mới. Có lỗi đã biết (giao lặp tạo ticket trùng). |
-| Telegram, swarm, radar, bộ biên dịch VMC, boardroom | các module cùng tên | Có code. Chưa kiểm toán. |
+| Telegram, swarm, radar, bộ biên dịch VMC, boardroom | các module cùng tên | Có code; boardroom và swarm gọi được từ Telegram. Chưa kiểm toán. |
 | Phòng tập kiểm chứng | `arenas/sandbox_truth/` | Có. |
 
 Số liệu gán cứng chưa đo được đăng ký và gắn nhãn tại `src/fabricated_stats.rs`. Không trích dẫn các số đó như kết quả.
@@ -121,3 +121,17 @@ Các phần dưới đây từng có trong bộ tài liệu cũ và **không cò
 
 - `cargo test --all-targets` và `cargo clippy --all-targets -- -D warnings`.
 - Mỗi kết luận "hoạt động" phải có bằng chứng tái lập được.
+
+## 8. Bản tinh gọn (13/12/2026)
+
+Giữ thiết kế, bỏ phần thừa để model mạnh tự xoay xở với ít luật hơn.
+
+- Đợt 1: sửa 8 lỗi chặn model thông minh. Hết vòng hoặc kẹt thì báo Blocked kèm câu hỏi, không coi là xong; worker đọc theo worktree của mình; chat giữ 8 lượt gần nhất; lỗi tạm (503, 429, hết giờ) được thử lại; daemon mặc định chỉ nghe 127.0.0.1.
+- Đợt 2: prompt hệ thống và schema công cụ từ 7,4 KB còn 3,4 KB; lượt gọi đầu từ 2655 còn 1263 token; bộ lọc câu trả lời bớt gắt.
+- Đợt 3: bỏ hai module không ai gọi (`dream_skill_lifecycle`, `provenance_and_toolforge`, khoảng 1,5k dòng). `--daemon` phục vụ ngay sau khi nạp DB#1 và các cơ quan, không chạy bản demo tự kiểm trước.
+- Trên Linux, RAM trống đọc từ `/proc/meminfo`; trước đó cổng RAM luôn báo đầy nên việc nền không chạy.
+
+Test: 271 đạt, 22 đỏ (21 thiếu DB#1 hoặc tệp bộ nhớ, 1 thiếu lệnh hệ thống). So với `main` trước đợt này (261 đạt, 26 đỏ): không có test mới đỏ; 2 test đi cùng module đã bỏ, 2 test đỏ cũ nay đạt.
+
+Chạy với Cautreo: xem README. Giữ prompt hệ thống ổn định từng byte để dùng bộ đệm tiền tố của `cautreo-server`. Chưa đo: vòng lặp công cụ của ChimSe trên Qwen4 2-bit.
+
