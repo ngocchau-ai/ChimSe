@@ -4065,6 +4065,7 @@ pub fn run_autonomous_agent_loop(
     let max_rounds = cfg.max_tool_rounds.max(1);
     let static_tools_schema = build_tools_schema_for_role(cfg.role_mode);
     let mut stalled_reason: Option<String> = None;
+    let mut length_cutoffs = 0u8;
 
     let upstream_ep = UpstreamEndpoint {
         url: endpoint_url,
@@ -4168,7 +4169,36 @@ pub fn run_autonomous_agent_loop(
         let content_str = extract_content_text(&choice.message.content);
         let tool_calls = choice.message.tool_calls.clone().unwrap_or_default();
 
-        if tool_calls.is_empty() || choice.finish_reason.as_deref() == Some("stop") && tool_calls.is_empty() {
+        // A reply cut at the token limit is not an answer: the model was usually writing a file's
+        // body into the chat. Say so and let it go on with a tool, twice at most.
+        if tool_calls.is_empty()
+            && choice.finish_reason.as_deref() == Some("length")
+            && length_cutoffs < 2
+            && round < max_rounds
+        {
+            length_cutoffs += 1;
+            messages.push(OpenAiWireMessage {
+                role: "assistant".to_string(),
+                content: Some(content_str),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            });
+            messages.push(OpenAiWireMessage {
+                role: "user".to_string(),
+                content: Some(
+                    "Your reply was cut off at the token limit, so any tool call in it was lost. Call the \
+                     tool again with shorter arguments: for a long file, write a shorter version first."
+                        .to_string(),
+                ),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            });
+            continue;
+        }
+
+        if tool_calls.is_empty() {
             let final_text = if !content_str.trim().is_empty() {
                 content_str
             } else {
@@ -8601,6 +8631,65 @@ fn main() {
         assert_eq!(out.tool_traces[0].tool_name, "unlock_tools");
         assert!(out.tool_traces[0].ok);
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A reply cut at the token limit with no tool call is not the final answer: the loop tells
+    /// the model and goes on, so it can still write the file.
+    #[test]
+    fn test_reply_cut_at_token_limit_gets_one_more_round() {
+        let tmp = std::env::temp_dir().join(format!("vivy_len_cut_{}", crate::dsh_store::now_epoch_ms()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LLM");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            for turn in 1..=2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let body = read_full_http_body(&mut stream);
+                let resp = if turn == 1 {
+                    json!({"id": "c1", "choices": [{"index": 0,
+                        "message": {"role": "assistant", "content": "## 1. A long plan that never"},
+                        "finish_reason": "length"}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 768}})
+                } else {
+                    assert!(body.contains("cut off at the token limit"), "round 2 carries the nudge");
+                    json!({"id": "c2", "choices": [{"index": 0,
+                        "message": {"role": "assistant", "content": "done"},
+                        "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 2}})
+                };
+                let rb = resp.to_string();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    rb.len(),
+                    rb
+                );
+                let _ = stream.write_all(http.as_bytes());
+            }
+        });
+        let cfg = SuperAgentLoopConfig {
+            workspace_root: tmp.clone(),
+            worktrees_root: tmp.join("wt"),
+            wal_journal_path: tmp.join("wal.log"),
+            ..Default::default()
+        };
+        let out = run_autonomous_agent_loop(
+            &format!("http://{}/v1/chat/completions", addr),
+            "sk-test",
+            "m",
+            vec![OpenAiWireMessage {
+                role: "user".to_string(),
+                content: Some("Write a plan".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            &cfg,
+        );
+        server.join().expect("join mock server");
+        assert_eq!(out.rounds_executed, 2);
+        assert_eq!(out.final_reply, "done");
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -143,6 +143,7 @@ Test: 271 đạt, 22 đỏ (21 thiếu DB#1 hoặc tệp bộ nhớ, 1 thiếu l
 
 Đợt tự trị (nhánh `autonomy/ladder`): thêm nấc 2–4 và sửa lệnh kiểm nấc 5 (trước đó dùng `findstr`, nên trên Linux luôn trượt). Xem mục 4.2.
 - Model chạy trên chính máy (địa chỉ loopback) được chờ ít nhất 900 s mỗi lượt; API ngoài giữ 120 s. Trước đó ChimSe ngắt sau 120 s rồi gửi lại, còn Cautreo vẫn tính tiếp yêu cầu cũ nên các lần gửi lại xếp hàng sau nó.
+- Câu trả lời bị cắt ở giới hạn token mà không có lệnh gọi công cụ không còn được coi là xong: ChimSe báo model rằng lệnh gọi đã mất và cho chạy tiếp, tối đa 2 lần.
 
 Chạy với Cautreo: xem README. Giữ prompt hệ thống ổn định từng byte để dùng bộ đệm tiền tố của `cautreo-server`. Chưa đo: vòng lặp công cụ của ChimSe trên Qwen4 2-bit.
 
