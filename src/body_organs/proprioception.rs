@@ -294,18 +294,42 @@ pub fn sense_memory_and_disk(workspace_root: &Path) -> MemoryAndDiskStatus {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = workspace_root;
+        // Linux reads /proc. Without it the sensor still fails closed (free 0, load 100%) so the
+        // governor launches no background work it cannot see the RAM for.
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let (total_mb, avail_mb, load_pct) = parse_proc_meminfo(&meminfo).unwrap_or((0, 0, 100));
         MemoryAndDiskStatus {
-            // Ngoài Windows chưa có cảm biến: báo "không biết" theo hướng fail-closed
-            // (RAM trống 0, tải 100%) để governor không cho chạy việc nền.
-            total_ram_mb: 0,
-            available_ram_mb: 0,
-            memory_load_percent: 100,
+            total_ram_mb: total_mb,
+            available_ram_mb: avail_mb,
+            memory_load_percent: load_pct,
             disk_total_gb: 0.0,
             disk_free_gb: 0.0,
-            vivy_self_rss_mb: 0.0,
-            vivy_peak_rss_mb: 0.0,
+            vivy_self_rss_mb: proc_status_kb(&status, "VmRSS:") as f64 / 1024.0,
+            vivy_peak_rss_mb: proc_status_kb(&status, "VmHWM:") as f64 / 1024.0,
         }
     }
+}
+
+/// `(total_mb, available_mb, load_percent)` from `/proc/meminfo`; `None` without MemTotal or
+/// MemAvailable. Page cache counts as available, as the kernel itself reports it.
+pub fn parse_proc_meminfo(meminfo: &str) -> Option<(u64, u64, u32)> {
+    let total_kb = proc_status_kb(meminfo, "MemTotal:");
+    let avail_kb = proc_status_kb(meminfo, "MemAvailable:");
+    if total_kb == 0 || !meminfo.contains("MemAvailable:") {
+        return None;
+    }
+    let avail_kb = avail_kb.min(total_kb);
+    let load = ((total_kb - avail_kb) * 100 / total_kb) as u32;
+    Some((total_kb / 1024, avail_kb / 1024, load))
+}
+
+fn proc_status_kb(text: &str, key: &str) -> u64 {
+    text.lines()
+        .find_map(|l| l.strip_prefix(key))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 pub fn sense_privilege_profile() -> PrivilegeProfile {
@@ -461,5 +485,17 @@ pub fn run_full_proprioception(workspace_root: &Path) -> ProprioceptionReport {
         neural_inventory,
         reflex_benchmark,
         homeostasis,
+    }
+}
+
+#[cfg(test)]
+mod lean_tests {
+    use super::*;
+
+    #[test]
+    fn lean_linux_meminfo_counts_page_cache_as_available() {
+        let m = "MemTotal:       16000000 kB\nMemFree:         3000000 kB\nMemAvailable:   14000000 kB\n";
+        assert_eq!(parse_proc_meminfo(m), Some((15625, 13671, 12)));
+        assert_eq!(parse_proc_meminfo("MemTotal: 1 kB\n"), None);
     }
 }
