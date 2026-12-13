@@ -532,6 +532,29 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Whether the owner's work from a ticket's worktree is in the workspace now: every file the
+/// worker changed or added (proposal notes aside) reads the same in the workspace, and every file
+/// it deleted is gone there too. Workers leave their changes uncommitted, so content is compared,
+/// not history. Tier 3 waits for this: until the owner takes the work, an experiment branched
+/// from the workspace would only redo it. A worktree that is gone counts as not landed.
+pub fn owner_work_landed(ws: &Path, owner_wt: &Path) -> bool {
+    if !owner_wt.is_dir() {
+        return false;
+    }
+    let (Ok(changed), Ok(added)) = (
+        git(owner_wt, &["diff", "--name-only", "HEAD"]),
+        git(owner_wt, &["ls-files", "--others", "--exclude-standard"]),
+    ) else {
+        return false;
+    };
+    changed
+        .lines()
+        .chain(added.lines())
+        .map(str::trim)
+        .filter(|f| !f.is_empty() && !f.starts_with("proposals/"))
+        .all(|f| std::fs::read(owner_wt.join(f)).ok() == std::fs::read(ws.join(f)).ok())
+}
+
 /// Measure one experiment: the gate runs twice on each side (base commit in a fresh detached
 /// worktree, then the experiment worktree), alternating, and the faster run of each side counts,
 /// so a warm build cache does not favour one side. A side passes only if both its runs pass.
@@ -751,6 +774,27 @@ mod tests {
             .query_row("SELECT tier FROM dsh_idle_autonomy_run WHERE ticket_id = 'OLD'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(tier, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_work_counts_as_landed_once_the_workspace_has_it() {
+        let tmp = std::env::temp_dir().join(format!("idle_landed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let sh = |d: &Path, c: &str| assert!(shell(c).current_dir(d).status().unwrap().success(), "{c}");
+        sh(&ws, "git init -q && echo 1 > v.txt && echo x > old.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm init");
+        let wt = ws.join("worktrees/wt_o1");
+        sh(&ws, &format!("git worktree add -q -B o1 {} HEAD", wt.display()));
+        sh(&wt, "echo 2 > v.txt && echo new > n.txt && rm old.txt && mkdir proposals && echo r > proposals/r.md");
+        assert!(!owner_work_landed(&ws, &wt), "nothing taken yet");
+        sh(&ws, "echo 2 > v.txt && echo new > n.txt");
+        assert!(!owner_work_landed(&ws, &wt), "the deletion is not in yet");
+        sh(&ws, "rm old.txt");
+        assert!(owner_work_landed(&ws, &wt), "proposal notes do not count");
+        assert!(!owner_work_landed(&ws, &tmp.join("gone")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]

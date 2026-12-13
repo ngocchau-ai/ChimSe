@@ -1385,6 +1385,12 @@ impl DshAsyncWorkerPool {
     ) -> Result<Option<crate::idle_autonomy::ExperimentSource>, String> {
         let store = DshDomainStore::open(&self.sqlite_path)?;
         for (review_tkt, reviewed) in crate::idle_autonomy::reviews_without_experiment(conn)? {
+            // Experiment on the owner's work only once it is in the workspace; before that a branch
+            // from the workspace would just redo it.
+            let owner_wt = store.get_ticket(&reviewed)?.and_then(|t| t.worktree_dir);
+            if !owner_wt.is_some_and(|w| crate::idle_autonomy::owner_work_landed(&self.workspace_root, Path::new(&w))) {
+                continue;
+            }
             let Some(t) = store.get_ticket(&review_tkt)? else { continue };
             if t.ended.as_ref().map(|e| e.outcome.as_str()) != Some("completed") {
                 continue;

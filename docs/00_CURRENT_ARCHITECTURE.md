@@ -105,7 +105,7 @@ Ràng buộc bắt buộc:
 Đã có trong code (`src/idle_autonomy.rs`, gọi từ `maybe_open_idle_ticket_once`):
 - Mỗi lần hàng đợi API trống, thân thể chạy nấc 4 và phần đo của nấc 3 trên một luồng nền, rồi mở tối đa một ticket model cho nấc thấp nhất còn việc: 2, rồi 3, rồi 5.
 - Nấc 2: rà quỹ đạo mới nhất của việc được giao (7 ngày gần nhất, chưa rà) theo số đo thật: số vòng, token, lệnh chậm nhất, lệnh lỗi lặp, nhánh cụt. Kết quả là `proposals/review_<ticket>.md` với ít nhất 3 mục.
-- Nấc 3: áp một đề xuất của nấc 2 trong worktree riêng. Lệnh kiểm là `idle_autonomy.experiment_gate_cmd`, chưa đặt thì bỏ qua nấc 3. Khi ticket xong, thân thể chạy lệnh đo xen kẽ trên bản gốc và bản thử, mỗi bên 2 lần, ghi bảng `dsh_idle_ab` và `proposals/ab_result.md`. Không merge.
+- Nấc 3: áp một đề xuất của nấc 2 trong worktree riêng, chỉ khi việc được rà đã vào workspace (mọi file worker đổi đều giống trong workspace); trước đó nhánh thử chỉ làm lại việc ấy nên thân thể chuyển sang nấc 5. Lệnh kiểm là `idle_autonomy.experiment_gate_cmd`, chưa đặt thì bỏ qua nấc 3. Khi ticket xong, thân thể chạy lệnh đo xen kẽ trên bản gốc và bản thử, mỗi bên 2 lần, ghi bảng `dsh_idle_ab` và `proposals/ab_result.md`. Không merge.
 - Nấc 4: chưng cất quỹ đạo đã kiểm chứng thành playbook (`distill_pending_trajectories_batch`), không cần gọi API.
 - Nấc 5: soạn nhiệm vụ nháp như trước; lệnh kiểm nay chạy được cả trên Linux (`grep`) lẫn Windows (`findstr`).
 - Vẫn giữ công tắc, khoảng cách tối thiểu và số lần mỗi ngày (`enabled`, `min_interval_min`, `max_per_day`).
