@@ -846,11 +846,13 @@ pub fn build_canonical_direct_tools() -> Vec<DirectToolSlot> {
 /// and compile the entire Endogenous Super-Memory (`DB#1`).
 pub fn distill_vendor_repos_into_db1(workspace_root: &Path) -> io::Result<EndogenousSuperMemory> {
     let agency_root = workspace_root.join("vendor_raw").join("agency-agents");
-    if !agency_root.exists() {
-        let db1_path = workspace_root
-            .join("memory")
-            .join("endogenous_db")
-            .join("vivy_opc_db1.bin");
+    let db1_path = workspace_root
+        .join("memory")
+        .join("endogenous_db")
+        .join("vivy_opc_db1.bin");
+    // With neither raw sources nor a stored image (a fresh public checkout), fall through and
+    // distill from nothing: built-in tools and dead-ends, no profiles or skills, all counters 0.
+    if !agency_root.exists() && db1_path.exists() {
         let hydrated = EndogenousSuperMemory::read_binary_db1(&db1_path)?;
         // No synthetic padding: the slot count is whatever the stored image really holds.
         // Raw ingest counters stay 0 ("not counted"): nothing was scanned on this path.

@@ -321,7 +321,12 @@ fn main() {
             }
             Err(e) => panic!("Failed to hydrate DB#1 binary image: {}", e),
         }
-    } else if vendor_agency_dir.exists() {
+    } else {
+        if !vendor_agency_dir.exists() {
+            // Fresh public checkout: no stored image and no raw sources. Start from the built-in
+            // profiles and tools only; nothing is padded or invented.
+            println!("[Stage 2/7] No DB#1 image or vendor_raw/: starting from built-in profiles only.");
+        }
         let mut distilled = distill_vendor_repos_into_db1(&workspace_root)
             .expect("Failed to distill vendor_raw repositories");
         println!("[Stage 2/7] Running Unified KPI Arena (Skill-Fusion & Tool Rewriter)...");
@@ -331,8 +336,6 @@ fn main() {
             .write_binary_db1(&db1_path)
             .expect("Failed to write binary DB#1 image");
         (distilled, arena_rep, written)
-    } else {
-        panic!("Neither DB#1 binary image nor vendor_raw/agency-agents found");
     };
     // Nạp cơ quan ECC (memory/endogenous_db/ecc): thiếu file organ thì DB#1 giữ nguyên.
     match vivy_opc_core::ecc_organ_bridge::merge_ecc_organ(&mut mem, &workspace_root) {

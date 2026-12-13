@@ -61,3 +61,4 @@ config/brain_policy.json
 memory/backups/
 config/provider_quota_state.json
 config/provider_quota_state.tokens.json
+memory/human_compiled_db/

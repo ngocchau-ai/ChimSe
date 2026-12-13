@@ -578,7 +578,7 @@ mod tests {
             let rec = execute_in_singleton_shared_sandbox(
                 &tmp_wt,
                 &[("probe.txt", &content)],
-                "type probe.txt",
+                if cfg!(windows) { "type probe.txt" } else { "cat probe.txt" },
                 256,
                 5_000,
             )

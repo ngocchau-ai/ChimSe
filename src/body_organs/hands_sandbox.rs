@@ -549,8 +549,10 @@ pub fn execute_ram_reclamation_with_consent(
     }
 
     let snap = super::eyes_sensory::capture_sensory_snapshot();
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut terminated = Vec::new();
     let mut blocked = Vec::new();
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut freed_mb = 0u64;
 
     for &pid in target_pids {
@@ -780,6 +782,65 @@ fn run_cmd_under_win32_job_memory_cap(
 
 /// Execute a verification task inside the **SINGLE Shared Sandbox (`<worktrees_root>/singleton_sandbox`)**
 ///shared across all token-generation & verification streams (`0` extra sandbox folders spawned!).
+/// Runs `sh -c` in its own process group and kills the whole group after `timeout_ms`
+/// (at least 200 ms), so a hung command or its children cannot block the sandbox.
+#[cfg(not(target_os = "windows"))]
+fn run_cmd_with_timeout_unix(
+    dir: &Path,
+    command_line: &str,
+    timeout_ms: u64,
+) -> Result<(i32, String, String), String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(command_line)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("SH_ERR: {e}"))?;
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).to_string()
+        })
+    };
+    let out_t = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err_t = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let limit = std::time::Duration::from_millis(timeout_ms.max(200));
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if start.elapsed() >= limit => {
+                timed_out = true;
+                // Kill the group: the shell and anything it started.
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .status();
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(15)),
+            Err(_) => break None,
+        }
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let mut stderr = err_t.join().unwrap_or_default();
+    if timed_out {
+        stderr.push_str(&format!("\nTIMEOUT: killed after {} ms", limit.as_millis()));
+    }
+    Ok((status.and_then(|s| s.code()).unwrap_or(-1), stdout, stderr))
+}
+
 pub fn execute_in_singleton_shared_sandbox(
     worktrees_root: &Path,
     ephemeral_files: &[(&str, &str)],
@@ -815,24 +876,14 @@ pub fn execute_in_singleton_shared_sandbox(
         fs::write(&target, content).map_err(|e| format!("WRITE_SLOT_FILE_ERR: {e}"))?;
     }
 
-    let cap_bytes = (job_memory_cap_mb.max(64) as usize).saturating_mul(1024 * 1024);
     #[cfg(target_os = "windows")]
-    let (code, stdout, stderr) =
-        run_cmd_under_win32_job_memory_cap(&tx_slot, command_line, cap_bytes, timeout_ms)?;
-    #[cfg(not(target_os = "windows"))]
     let (code, stdout, stderr) = {
-        let out = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(command_line)
-            .current_dir(&tx_slot)
-            .output()
-            .map_err(|e| format!("SH_ERR: {e}"))?;
-        (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        )
+        let cap_bytes = (job_memory_cap_mb.max(64) as usize).saturating_mul(1024 * 1024);
+        run_cmd_under_win32_job_memory_cap(&tx_slot, command_line, cap_bytes, timeout_ms)?
     };
+    // Outside Windows the timeout is enforced; the memory cap is not (no job objects).
+    #[cfg(not(target_os = "windows"))]
+    let (code, stdout, stderr) = run_cmd_with_timeout_unix(&tx_slot, command_line, timeout_ms)?;
 
     // Reset ephemeral `tx_slot` after completion so RAM/disk stays spotless
     let _ = fs::remove_dir_all(&tx_slot);
@@ -854,4 +905,25 @@ pub fn execute_in_singleton_shared_sandbox(
         stderr,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     })
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod unix_sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn hung_command_and_its_children_are_killed_at_the_timeout() {
+        let root = std::env::temp_dir().join(format!("chimse_sb_timeout_{}", std::process::id()));
+        let t0 = Instant::now();
+        // the background sleep keeps the pipe open; only a group kill lets the read finish
+        let rec = execute_in_singleton_shared_sandbox(&root, &[], "sleep 30 & sleep 30", 64, 300)
+            .expect("sandbox run");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "took {:?}", t0.elapsed());
+        assert_ne!(rec.exit_code, 0);
+        assert!(rec.stderr.contains("TIMEOUT"), "{}", rec.stderr);
+        let ok = execute_in_singleton_shared_sandbox(&root, &[("a.txt", "hi")], "cat a.txt", 64, 5_000)
+            .expect("sandbox run");
+        assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, "hi"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -4,7 +4,9 @@
 //! Zero external command spawning (`no netstat.exe`, `no tasklist.exe`). Reads directly from
 //! the OS kernel tables in `< 2 ms` and joins sockets with their owning process & parent lineage.
 
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
+#[cfg(target_os = "windows")]
 use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone)]
@@ -332,14 +334,17 @@ mod win_eyes {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn decode_win_port(raw_port: u32) -> u16 {
     u16::from_be((raw_port & 0xFFFF) as u16)
 }
 
+#[cfg(target_os = "windows")]
 fn decode_ipv4(raw_addr: u32) -> String {
     Ipv4Addr::from(u32::from_be(raw_addr)).to_string()
 }
 
+#[cfg(target_os = "windows")]
 fn decode_tcp_state(state: u32) -> &'static str {
     match state {
         1 => "CLOSED",

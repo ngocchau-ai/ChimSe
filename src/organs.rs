@@ -4489,7 +4489,14 @@ mod tests {
             "[THỰC THI WORKFLOW] Tối ưu bộ lọc RFQ cho sàn B2B 91s03 và đồng bộ hóa đơn SaaS",
         );
         assert_eq!(turn2.auto_intent_kind, "AUTO_COMMERCE_AND_91S03_TASK");
-        assert!(turn2.auto_selected_critic.starts_with("PROF_CRITIC_"));
+        // Which critic wins depends on the profiles in DB#1; the contract is that one is picked
+        // automatically, is a real profile, and is not the builder.
+        assert_ne!(turn2.auto_selected_critic, "STANDBY_IDLE");
+        assert_ne!(turn2.auto_selected_critic, turn2.auto_selected_builder);
+        assert!(mem
+            .profiles
+            .iter()
+            .any(|p| crate::unpack_tag(&p.code_tag) == turn2.auto_selected_critic));
         assert_eq!(turn2.tribunal_score_bp, 10_000);
 
         // 5. Send a normal conversational question ("Vivy đang làm gì?") -> must be CEO_PAIR_CONVERSATION, keep specialists on STANDBY_IDLE
@@ -4606,9 +4613,8 @@ mod tests {
             "[NHẬN THỨC CƠ THỂ HỆ THỐNG THẬT 100% — RUST-DSH SETUP & HEALTHBOARD PROBE]"
         ));
         assert!(sys_prompt.contains("git version"));
-        assert!(sys_prompt.contains("dispatch_boardroom_phase"));
+        // Tool names live in the native tool schema (checked in agent_loop tests), not in the prompt.
         assert!(sys_prompt.contains("dsh_ticket_control"));
-        assert!(sys_prompt.contains("web_search"));
         assert!(!sys_prompt.contains("17 khe DirectTools"));
         assert!(!sys_prompt.contains("5 chu kỳ gần nhất:"));
 
@@ -4907,8 +4913,8 @@ mod tests {
             .content
             .as_deref()
             .expect("sys prompt");
-        assert!(sys.contains("bình dị, gần gũi, tự nhiên"));
-        assert!(sys.contains("viết ra bất kỳ mã ticket"));
+        assert!(sys.contains("nói tiếng Việt đời thường"));
+        assert!(sys.contains("Không viết mã ticket"));
 
         let turn = vault.commit_chat_turn_locked(
             pending,
