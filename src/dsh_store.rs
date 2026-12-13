@@ -728,6 +728,31 @@ impl DshDomainStore {
     where
         F: FnOnce(&mut Self) -> Result<T, String>,
     {
+        // The outermost level takes the write lock up front (`BEGIN IMMEDIATE`, waiting through
+        // busy_timeout). A deferred transaction that reads first and writes later fails at once
+        // as locked when another connection (a worker thread) wrote in between.
+        if self.savepoint_depth == 0 && self.conn.is_autocommit() {
+            self.conn
+                .execute_batch("BEGIN IMMEDIATE;")
+                .map_err(|e| format!("BEGIN IMMEDIATE failed: {}", e))?;
+            self.savepoint_depth += 1;
+            let res = op(self);
+            self.savepoint_depth -= 1;
+            return match res {
+                Ok(val) => {
+                    if let Err(e) = self.conn.execute_batch("COMMIT;") {
+                        let _ = self.conn.execute_batch("ROLLBACK;");
+                        return Err(format!("COMMIT failed: {}", e));
+                    }
+                    Ok(val)
+                }
+                Err(err) => {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    Err(err)
+                }
+            };
+        }
+
         let level = self.savepoint_depth;
         self.savepoint_depth += 1;
         let sp_name = format!("dsh_atomic_{}", level);
