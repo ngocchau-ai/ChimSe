@@ -418,6 +418,15 @@ fn main() {
         distill_ms
     );
 
+    if daemon_mode {
+        // The daemon needs DB#1 and the organs loaded above. Stages 3-7 below are a startup
+        // self-check that only prints, writes an audit report and seeds demo dead-ends into
+        // DB#1, so the daemon skips them and starts serving at once.
+        mem.admission_mode = AdmissionMode::AutoBounded;
+        run_vps_sovereign_daemon(&bind_addr, mem, db1_bytes, avg_deref_us);
+        return;
+    }
+
     // STAGE 3: DSH Observe-First Admission Queue & 50-Step Hard Context Purge
     println!("[Stage 3/6] Verifying DSH Observe-First Queue & 50-Step Hard Context Purge...");
     let burst_events = vec![
@@ -758,9 +767,6 @@ fn main() {
     println!("  7 startup stages ran (self-check only; no benchmark or pass-rate claim)");
     println!("=========================================================================");
 
-    if daemon_mode {
-        run_vps_sovereign_daemon(&bind_addr, mem, db1_bytes, avg_deref_us);
-    }
 }
 
 fn json_escape(s: &str) -> String {

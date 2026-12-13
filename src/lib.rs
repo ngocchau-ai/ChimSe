@@ -27,7 +27,6 @@ pub mod curl_secret;
 pub mod memory_gate;
 pub mod quota_tracker;
 pub mod deferred_tools;
-pub mod dream_skill_lifecycle;
 pub mod dsh_distiller;
 pub mod dsh_store;
 pub mod dsh_worker_pool;
@@ -44,7 +43,6 @@ pub mod perpetual_vps;
 pub mod proactive_radar;
 pub mod re_organ_bridge;
 pub mod scheduler;
-pub mod provenance_and_toolforge;
 pub mod security;
 pub mod self_correction;
 pub mod session_guard;
@@ -140,17 +138,6 @@ pub use tri_mode_lanes::{
     SkillRoiStatus, SkillRoiTrackerC, WorkSubMode, WorkflowFailureLedger, WorkflowFailureStats,
     DEFAULT_DEEP_SUGGEST_FAILURE_THRESHOLD, DREAM_MAX_ATTEMPTS,
     PROVISIONAL_HIBERNATION_ONLINE_SECS, SKILL_ROI_MIN_USES,
-};
-pub use dream_skill_lifecycle::{
-    distill_public_internet_skill, select_single_dream_axis, AdmittedSkillRecord,
-    DreamCompactAuditEntry, DreamLifecycleEngine, DreamRawScratchEntry, HoldReviewTicket,
-    OnDemandSkillRoiReport, OnlineGcSweepReceipt, SkillChainV0, TasklessSeedTier,
-    ONLINE_24H_GC_THRESHOLD_SECS,
-};
-pub use provenance_and_toolforge::{
-    CoalescedEventMonitor200ms, CoalescedStreamBatch, EndogenousToolForge, OsSessionLockManager,
-    PassiveTaintedPayload, ProvenanceActionFirewall, ProvenanceGateVerdict, SessionOsLockGuard,
-    ToolForgeReceipt, ToolForgeSpec, EVENT_COALESCE_WINDOW_MS,
 };
 pub use setup_probe::{
     inspect_real_git_workspace, inspect_real_wal_verified_steps, is_git_version_supported,
