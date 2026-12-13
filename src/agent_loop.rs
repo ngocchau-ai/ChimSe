@@ -1008,6 +1008,32 @@ fn search_dir_recursive(
     }
 }
 
+/// A model served on this machine (Cautreo, llama-server) can need minutes for one turn on CPU,
+/// and it keeps computing a request whose client gave up, so a short timeout only queues retries
+/// behind it. Loopback endpoints get at least this long; remote APIs keep the configured timeout.
+const LOCAL_UPSTREAM_TIMEOUT_SECS: u64 = 900;
+
+fn upstream_timeout_secs(url: &str, configured: u64) -> u64 {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h } else { host });
+    let local = host == "localhost"
+        || host
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if local {
+        configured.max(LOCAL_UPSTREAM_TIMEOUT_SECS)
+    } else {
+        configured
+    }
+}
+
 /// Fast HTTP/HTTPS POST transport:
 /// - Uses direct native Rust `TcpStream` for `http://host:port/...` (zero process-spawn overhead
 ///   for local servers, `127.0.0.1` gateways, local `llama-server`, and deterministic tests).
@@ -4044,7 +4070,7 @@ pub fn run_autonomous_agent_loop(
         url: endpoint_url,
         api_key,
         model_name,
-        timeout_secs: cfg.http_timeout_secs,
+        timeout_secs: upstream_timeout_secs(endpoint_url, cfg.http_timeout_secs),
         provider_id: cfg.rate_provider_id.as_deref(),
     };
 
@@ -4903,7 +4929,7 @@ pub fn handle_real_openai_gateway_request(
                     url: endpoint_url,
                     api_key,
                     model_name: upstream_model,
-                    timeout_secs: cfg.http_timeout_secs,
+                    timeout_secs: upstream_timeout_secs(endpoint_url, cfg.http_timeout_secs),
                     provider_id: cfg.rate_provider_id.as_deref(),
                 };
                 match call_upstream_with_adaptive_tokens(
@@ -5111,6 +5137,15 @@ pub fn handle_real_openai_gateway_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_upstreams_get_a_longer_timeout() {
+        assert_eq!(upstream_timeout_secs("http://127.0.0.1:8093/v1/chat/completions", 120), 900);
+        assert_eq!(upstream_timeout_secs("http://localhost/v1", 120), 900);
+        assert_eq!(upstream_timeout_secs("https://api.deepseek.com/v1/chat/completions", 120), 120);
+        assert_eq!(upstream_timeout_secs("http://127.0.0.1.evil.com/v1", 120), 120);
+        assert_eq!(upstream_timeout_secs("http://127.0.0.1:8093/v1", 1200), 1200);
+    }
 
     #[test]
     fn lean_worker_reads_follow_its_worktree_once_it_exists() {

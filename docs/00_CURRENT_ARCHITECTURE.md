@@ -102,6 +102,14 @@ Ràng buộc bắt buộc:
 - Mọi thao tác rủi ro cao (cài đặt hệ thống, xóa dữ liệu thật, phát hành, chi tiền) dừng ở checkpoint chờ chủ sở hữu.
 - Nấc 1–5 không bao giờ tự merge hay phát hành.
 
+Đã có trong code (`src/idle_autonomy.rs`, gọi từ `maybe_open_idle_ticket_once`):
+- Mỗi lần hàng đợi API trống, thân thể chạy nấc 4 và phần đo của nấc 3 trên một luồng nền, rồi mở tối đa một ticket model cho nấc thấp nhất còn việc: 2, rồi 3, rồi 5.
+- Nấc 2: rà quỹ đạo mới nhất của việc được giao (7 ngày gần nhất, chưa rà) theo số đo thật: số vòng, token, lệnh chậm nhất, lệnh lỗi lặp, nhánh cụt. Kết quả là `proposals/review_<ticket>.md` với ít nhất 3 mục.
+- Nấc 3: áp một đề xuất của nấc 2 trong worktree riêng. Lệnh kiểm là `idle_autonomy.experiment_gate_cmd`, chưa đặt thì bỏ qua nấc 3. Khi ticket xong, thân thể chạy lệnh đo xen kẽ trên bản gốc và bản thử, mỗi bên 2 lần, ghi bảng `dsh_idle_ab` và `proposals/ab_result.md`. Không merge.
+- Nấc 4: chưng cất quỹ đạo đã kiểm chứng thành playbook (`distill_pending_trajectories_batch`), không cần gọi API.
+- Nấc 5: soạn nhiệm vụ nháp như trước; lệnh kiểm nay chạy được cả trên Linux (`grep`) lẫn Windows (`findstr`).
+- Vẫn giữ công tắc, khoảng cách tối thiểu và số lần mỗi ngày (`enabled`, `min_interval_min`, `max_per_day`).
+
 ## 5. Đã loại bỏ khỏi mục tiêu
 
 Các phần dưới đây từng có trong bộ tài liệu cũ và **không còn là mục tiêu**. Code liên quan (nếu có) sẽ được gỡ sau khi kiểm toán xác định phần nào thực sự không dùng, kèm đánh giá ảnh hưởng và test.
@@ -132,6 +140,9 @@ Giữ thiết kế, bỏ phần thừa để model mạnh tự xoay xở với �
 - Trên Linux, RAM trống đọc từ `/proc/meminfo`; trước đó cổng RAM luôn báo đầy nên việc nền không chạy.
 
 Test: 271 đạt, 22 đỏ (21 thiếu DB#1 hoặc tệp bộ nhớ, 1 thiếu lệnh hệ thống). So với `main` trước đợt này (261 đạt, 26 đỏ): không có test mới đỏ; 2 test đi cùng module đã bỏ, 2 test đỏ cũ nay đạt.
+
+Đợt tự trị (nhánh `autonomy/ladder`): thêm nấc 2–4 và sửa lệnh kiểm nấc 5 (trước đó dùng `findstr`, nên trên Linux luôn trượt). Xem mục 4.2.
+- Model chạy trên chính máy (địa chỉ loopback) được chờ ít nhất 900 s mỗi lượt; API ngoài giữ 120 s. Trước đó ChimSe ngắt sau 120 s rồi gửi lại, còn Cautreo vẫn tính tiếp yêu cầu cũ nên các lần gửi lại xếp hàng sau nó.
 
 Chạy với Cautreo: xem README. Giữ prompt hệ thống ổn định từng byte để dùng bộ đệm tiền tố của `cautreo-server`. Chưa đo: vòng lặp công cụ của ChimSe trên Qwen4 2-bit.
 

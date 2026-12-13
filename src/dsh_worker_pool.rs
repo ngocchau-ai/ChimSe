@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -1124,6 +1124,8 @@ pub struct DshAsyncWorkerPool {
     native_passes_accepted: AtomicU64,
     native_replays_at_8bit: AtomicU64,
     native_dreaming_escalations: AtomicU64,
+    /// One batch of mechanical idle work (tier 3 measure, tier 4 dreaming) at a time.
+    idle_mechanics_running: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for DshAsyncWorkerPool {
@@ -1172,6 +1174,7 @@ impl DshAsyncWorkerPool {
             native_passes_accepted: AtomicU64::new(0),
             native_replays_at_8bit: AtomicU64::new(0),
             native_dreaming_escalations: AtomicU64::new(0),
+            idle_mechanics_running: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1327,9 +1330,10 @@ impl DshAsyncWorkerPool {
 
     /// [`Self::enqueue_background_ticket`] with an optional validated contract stored on the
     /// ticket when it is created (same transaction), so the Audit Gate judges the ticket.
-    /// Idle autonomy (A6): when no API ticket is open and the owner's pacing allows, open one
-    /// tier-5 ticket (brain `api`) that writes a proposal file in its worktree, judged by a
-    /// mechanical check. Returns the ticket id when one was opened.
+    /// Idle autonomy (A6, `docs/00_CURRENT_ARCHITECTURE.md` §4.2): when no API ticket is active,
+    /// first start the mechanical tiers in the background (tier 4 dreaming, tier 3 A/B measure),
+    /// then, if the owner's pacing allows, open one model ticket for the lowest tier with work
+    /// (2 review, 3 experiment, 5 draft). Returns the ticket id when one was opened.
     pub fn maybe_open_idle_ticket_once(&self) -> Result<Option<String>, String> {
         let policy = crate::brain_router::BrainPolicy::load(&self.workspace_root)?;
         if !policy.idle_autonomy.enabled {
@@ -1343,9 +1347,19 @@ impl DshAsyncWorkerPool {
             // run ended (failed, or waiting for the owner) does not hold the queue.
             .filter(|t| t.brain == Some(crate::brain_router::TaskBrain::Api) && t.is_active())
             .count();
+        if busy == 0 {
+            self.spawn_idle_mechanics(policy.idle_autonomy.experiment_gate_cmd.clone());
+        }
         let conn = rusqlite::Connection::open(&self.sqlite_path).map_err(|e| e.to_string())?;
         let (runs_today, last_run) = crate::idle_autonomy::run_stats(&conn, now_ms)?;
-        let mission = match crate::idle_autonomy::decide(&policy.idle_autonomy, busy, runs_today, last_run, now_ms) {
+        let state = crate::idle_autonomy::IdleState {
+            busy_api_tickets: busy,
+            runs_today,
+            last_run_ms: last_run,
+            review: crate::idle_autonomy::review_candidate(&conn, now_ms)?,
+            experiment: self.idle_experiment_candidate(&conn)?,
+        };
+        let mission = match crate::idle_autonomy::decide(&policy.idle_autonomy, &state, now_ms) {
             Ok(m) => m,
             Err(_) => return Ok(None),
         };
@@ -1359,9 +1373,70 @@ impl DshAsyncWorkerPool {
             crate::brain_router::TaskBrain::Api,
             Some(contract),
         )?;
-        crate::idle_autonomy::record_run(&conn, &tkt.id, now_ms)?;
-        eprintln!("[idle] queue empty: opened tier-5 ticket {} (api)", tkt.id);
+        crate::idle_autonomy::record_run(&conn, &tkt.id, mission.tier, mission.source_ticket.as_deref(), now_ms)?;
+        eprintln!("[idle] queue empty: opened tier-{} ticket {} (api)", mission.tier, tkt.id);
         Ok(Some(tkt.id))
+    }
+
+    /// Newest finished tier-2 review whose file passed its check and has no experiment yet.
+    fn idle_experiment_candidate(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> Result<Option<crate::idle_autonomy::ExperimentSource>, String> {
+        let store = DshDomainStore::open(&self.sqlite_path)?;
+        for (review_tkt, reviewed) in crate::idle_autonomy::reviews_without_experiment(conn)? {
+            let Some(t) = store.get_ticket(&review_tkt)? else { continue };
+            if t.ended.as_ref().map(|e| e.outcome.as_str()) != Some("completed") {
+                continue;
+            }
+            let Some(wt) = t.worktree_dir.as_deref() else { continue };
+            let file = Path::new(wt).join(crate::idle_autonomy::review_file(&reviewed));
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            if crate::idle_autonomy::section_count(&text) >= 3 {
+                return Ok(Some(crate::idle_autonomy::ExperimentSource {
+                    review_ticket_id: review_tkt,
+                    review_text: text,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Tier 4 (dreaming: distil verified trajectories) and the tier-3 A/B measure. Both run
+    /// commands and can take minutes, so they run on their own thread, one batch at a time.
+    fn spawn_idle_mechanics(&self, gate: Option<String>) {
+        if self.idle_mechanics_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let running = Arc::clone(&self.idle_mechanics_running);
+        let sqlite = self.sqlite_path.clone();
+        let ws = self.workspace_root.clone();
+        let wts = self.worktrees_root.clone();
+        let wal = self.wal_journal_path.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = run_idle_mechanics(&sqlite, &ws, &wts, &wal, gate.as_deref()) {
+                eprintln!("[idle] {e}");
+            }
+            running.store(false, Ordering::Release);
+        });
+    }
+
+    /// Run the mechanical idle tiers once on this thread (tests and the bench call it directly).
+    /// Shares the background run's guard, so a call never measures the same A/B twice.
+    pub fn run_idle_mechanics_now(&self) -> Result<IdleMechanicsReport, String> {
+        let gate = crate::brain_router::BrainPolicy::load(&self.workspace_root)?.idle_autonomy.experiment_gate_cmd;
+        if self.idle_mechanics_running.swap(true, Ordering::AcqRel) {
+            return Err("idle mechanics already running".into());
+        }
+        let out = run_idle_mechanics(
+            &self.sqlite_path,
+            &self.workspace_root,
+            &self.worktrees_root,
+            &self.wal_journal_path,
+            gate.as_deref(),
+        );
+        self.idle_mechanics_running.store(false, Ordering::Release);
+        out
     }
 
     pub fn enqueue_background_ticket_with_contract(
@@ -3461,6 +3536,68 @@ fn parse_launch_payload(payload_json: &str) -> Option<(String, String)> {
     Some((tkt, asg))
 }
 
+/// What one pass of the mechanical idle tiers did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleMechanicsReport {
+    /// Tier 4: trajectories distilled, and how many became certified playbooks.
+    pub distilled: usize,
+    pub certified: usize,
+    /// Tier 3: experiments measured.
+    pub ab_measured: Vec<crate::idle_autonomy::AbRecord>,
+}
+
+/// Longest a measuring command may run on one side of an A/B.
+const IDLE_AB_TIMEOUT: Duration = Duration::from_secs(900);
+
+fn run_idle_mechanics(
+    sqlite: &Path,
+    ws: &Path,
+    wts: &Path,
+    wal: &Path,
+    gate: Option<&str>,
+) -> Result<IdleMechanicsReport, String> {
+    let mut rep = IdleMechanicsReport::default();
+    // Tier 4. DB#1 is left to the daemon, which keeps it in memory; playbooks land in SQLite FTS5.
+    let paths = crate::dsh_distiller::DistillerWorkspacePaths {
+        sqlite_path: sqlite,
+        workspace_root: ws,
+        worktrees_root: wts,
+        wal_journal_path: wal,
+        db1_binary_path: None,
+    };
+    let d = crate::dsh_distiller::distill_pending_trajectories_batch(&paths, None, 4)?;
+    if d.processed > 0 {
+        eprintln!("[idle] tier 4: distilled {} trajectories, {} certified", d.processed, d.certified);
+    }
+    rep.distilled = d.processed;
+    rep.certified = d.certified;
+
+    // Tier 3 measure: once an experiment ticket's run has ended.
+    let Some(gate) = gate else { return Ok(rep) };
+    let conn = rusqlite::Connection::open(sqlite).map_err(|e| e.to_string())?;
+    let store = DshDomainStore::open(sqlite)?;
+    for exp_tkt in crate::idle_autonomy::experiments_without_ab(&conn)? {
+        let Some(t) = store.get_ticket(&exp_tkt)? else { continue };
+        let ran = t.assignments.last().is_some_and(|a| a.ended_ms.is_some());
+        if t.is_active() || !ran {
+            continue;
+        }
+        let Some(wt) = t.worktree_dir.as_deref().map(PathBuf::from).filter(|p| p.exists()) else {
+            continue;
+        };
+        let ab = crate::idle_autonomy::measure_ab(ws, wts, &exp_tkt, &wt, gate, IDLE_AB_TIMEOUT)?;
+        crate::idle_autonomy::save_ab(&conn, &ab, now_epoch_ms())?;
+        let _ = fs::create_dir_all(wt.join("proposals"));
+        let _ = fs::write(wt.join("proposals/ab_result.md"), ab.markdown(gate));
+        eprintln!(
+            "[idle] tier 3: A/B {exp_tkt}: base exit {} {} ms, branch exit {} {} ms",
+            ab.base.exit, ab.base.ms, ab.exp.exit, ab.exp.ms
+        );
+        rep.ab_measured.push(ab);
+    }
+    Ok(rep)
+}
+
 fn sanitize_worker_slug(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(36));
     for c in raw.chars() {
@@ -3593,7 +3730,7 @@ mod tests {
         assert_eq!(t.brain, Some(crate::brain_router::TaskBrain::Api));
         assert_eq!(t.mandate.scope, crate::idle_autonomy::IDLE_SCOPE);
         let c = t.contract.as_ref().expect("judged by the Audit Gate");
-        assert!(c.acceptance[0].verify_cmd.as_deref().unwrap().starts_with("findstr /b"));
+        assert!(c.acceptance[0].verify_cmd.as_deref().unwrap().contains("## "));
         assert_eq!(pool.maybe_open_idle_ticket_once().unwrap(), None, "busy queue: nothing more");
         // Owner switch off: never opens.
         let (tmp2, _db2, pool2) = contract_test_pool("idle_off");
@@ -3603,6 +3740,63 @@ mod tests {
         assert_eq!(pool2.maybe_open_idle_ticket_once().unwrap(), None);
         let _ = fs::remove_dir_all(&tmp);
         let _ = fs::remove_dir_all(&tmp2);
+    }
+
+    /// Tier 2 comes before tier 5: a recent finished ticket's trajectory is reviewed first, with
+    /// its measured numbers in the prompt, and is reviewed only once.
+    #[test]
+    fn test_idle_ladder_reviews_the_latest_trajectory_before_drafting() {
+        let (tmp, db_path, pool) = contract_test_pool("ladder");
+        let traj = crate::dsh_distiller::RecordedTicketTrajectory {
+            ticket_id: "TKT_OWNER_1".into(),
+            assignment_id: "asg".into(),
+            title: "Sua loi tinh tong".into(),
+            scope: "owner".into(),
+            prompt_text: "p".into(),
+            rounds_executed: 7,
+            total_tokens: 12_345,
+            verified_receipts: Vec::new(),
+            winning_commands: Vec::new(),
+            deadend_traps: Vec::new(),
+            tool_traces: Vec::new(),
+            created_ms: now_epoch_ms(),
+        };
+        DshDomainStore::open(&db_path)
+            .unwrap()
+            .save_trajectory_trace(
+                "TKT_OWNER_1",
+                "asg",
+                "owner",
+                7,
+                0,
+                12_345,
+                now_epoch_ms(),
+                &serde_json::to_string(&traj).unwrap(),
+                "api:test",
+            )
+            .unwrap();
+        let id = pool.maybe_open_idle_ticket_once().unwrap().expect("opens the review");
+        let t = DshDomainStore::open(&db_path).unwrap().get_ticket(&id).unwrap().unwrap();
+        assert!(t.title.contains("nac 2"), "{}", t.title);
+        let c = t.contract.as_ref().unwrap();
+        assert!(c.objective.contains("token: 12345"), "{}", c.objective);
+        assert!(c.acceptance[0].verify_cmd.as_deref().unwrap().contains("proposals/review_tkt_owner_1.md"));
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(crate::idle_autonomy::review_candidate(&conn, now_epoch_ms()).unwrap(), None);
+        // Mechanical tiers run without a model and without a measuring command.
+        // The call above started the same pass on a background thread; wait for it to finish.
+        let rep = (0..100)
+            .find_map(|_| match pool.run_idle_mechanics_now() {
+                Err(e) if e.contains("already running") => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    None
+                }
+                other => Some(other),
+            })
+            .expect("background pass finished")
+            .unwrap();
+        assert!(rep.ab_measured.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     fn sample_contract(max_tokens: u64) -> crate::task_contract::TaskContract {

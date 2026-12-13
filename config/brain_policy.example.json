@@ -6,5 +6,11 @@
     { "provider_id": "deepseek-direct", "enabled": true }
   ],
   "vivy_endpoint": null,
-  "chat_brain": "api"
+  "chat_brain": "api",
+  "idle_autonomy": {
+    "enabled": true,
+    "min_interval_min": 60,
+    "max_per_day": 4,
+    "experiment_gate_cmd": "cargo test --lib"
+  }
 }
