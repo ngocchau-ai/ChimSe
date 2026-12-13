@@ -650,7 +650,11 @@ pub fn build_dsh_ticket_control_tool_schema() -> Value {
 pub fn build_tools_schema_for_role(role: AgentRoleMode) -> Vec<Value> {
     let worker_tools = build_endogenous_openai_tools_schema();
     match role {
-        AgentRoleMode::IsolatedWorker => worker_tools,
+        // Planning in the boardroom is the router's job; a worker only does its ticket.
+        AgentRoleMode::IsolatedWorker => worker_tools
+            .into_iter()
+            .filter(|t| t["function"]["name"] != "dispatch_boardroom_phase")
+            .collect(),
         AgentRoleMode::ThinRouter => {
             let mut router_tools = Vec::with_capacity(7);
             for t in worker_tools {
@@ -679,14 +683,17 @@ pub fn build_tools_schema_for_role(role: AgentRoleMode) -> Vec<Value> {
     }
 }
 
-/// Canonical OpenAI-compatible JSON Schema for Vivy's 9 Endogenous Worker Super-Agent Tools.
+/// OpenAI tool schemas for the worker tools. Descriptions say only how to call a tool; the
+/// guards (read-before-write, unique patch, risk zones, auto-background) are enforced by the
+/// tools themselves and explained in their results when they apply.
 pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
+    let in_wt = json!({ "type": "boolean", "description": "true: worktree, false: main workspace." });
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": "dispatch_boardroom_phase",
-                "description": "Pick the boardroom phase and division.",
+                "description": "Pick the boardroom phase and division; optionally save a plan.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -709,18 +716,9 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
                                 "FOUNDRY_EVOLUTION"
                             ]
                         },
-                        "intent_code": {
-                            "type": "string",
-                            "description": "Short uppercase intent code."
-                        },
-                        "spawn_new_specialist_tag": {
-                            "type": "string",
-                            "description": "Optional code for a new specialist critic."
-                        },
-                        "boardroom_plan_markdown": {
-                            "type": "string",
-                            "description": "Full plan markdown saved to LATEST_BOARDROOM_PLAN.md."
-                        }
+                        "intent_code": { "type": "string" },
+                        "spawn_new_specialist_tag": { "type": "string" },
+                        "boardroom_plan_markdown": { "type": "string" }
                     },
                     "required": ["phase", "division", "intent_code"]
                 }
@@ -730,13 +728,13 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_workspace_files",
-                "description": "List files and sizes in the workspace or worktree.",
+                "description": "List files in a directory.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "rel_path": { "type": "string", "description": "Relative directory path (default '.')." },
-                        "in_worktree": { "type": "boolean", "description": "True for the active worktree, false for the main workspace." },
-                        "max_entries": { "type": "integer", "description": "Maximum entries to list (default 200)." }
+                        "rel_path": { "type": "string", "description": "Directory, default '.'." },
+                        "in_worktree": in_wt.clone(),
+                        "max_entries": { "type": "integer" }
                     }
                 }
             }
@@ -745,15 +743,15 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_workspace_file",
-                "description": "Read numbered lines of a file (workspace or worktree), or page `ev_<sha256>` evidence.",
+                "description": "Read numbered lines of a file, or page a spilled output by evidence_id.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "rel_path": { "type": "string", "description": "Relative file path (required unless `evidence_id` is set)." },
-                        "evidence_id": { "type": "string", "description": "Optional `ev_<sha256>` ID to page spilled output lines." },
-                        "in_worktree": { "type": "boolean", "description": "True for the active worktree, false for the main workspace." },
-                        "start_line": { "type": "integer", "description": "1-based start line (default 1)." },
-                        "end_line": { "type": "integer", "description": "1-based inclusive end line (default 400)." }
+                        "rel_path": { "type": "string" },
+                        "evidence_id": { "type": "string" },
+                        "in_worktree": in_wt.clone(),
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" }
                     }
                 }
             }
@@ -762,17 +760,17 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "search_workspace_text",
-                "description": "Recursive text search; default lists matching files, `mode = content` returns lines.",
+                "description": "Search text; lists matching files, or lines with mode=content.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": { "type": "string", "description": "Substring pattern to search for." },
-                        "mode": { "type": "string", "enum": ["files_with_matches", "content"], "description": "Output mode (default 'files_with_matches')." },
-                        "rel_dir": { "type": "string", "description": "Relative subdirectory (default '.')." },
-                        "in_worktree": { "type": "boolean", "description": "True to search inside isolated worktree." },
-                        "case_sensitive": { "type": "boolean", "description": "Case-sensitive search (default false)." },
-                        "offset": { "type": "integer", "description": "0-based result offset for paging (default 0)." },
-                        "max_hits": { "type": "integer", "description": "Maximum entries/lines to return (default 80, max 250)." }
+                        "pattern": { "type": "string" },
+                        "mode": { "type": "string", "enum": ["files_with_matches", "content"] },
+                        "rel_dir": { "type": "string" },
+                        "in_worktree": in_wt,
+                        "case_sensitive": { "type": "boolean" },
+                        "offset": { "type": "integer" },
+                        "max_hits": { "type": "integer" }
                     },
                     "required": ["pattern"]
                 }
@@ -782,12 +780,12 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "write_worktree_file",
-                "description": "Create a new file or overwrite a previously-read file inside Vivy's isolated git worktree sandbox (enforces Read-Before-Write on existing files).",
+                "description": "Create a file, or overwrite one you have read, in the worktree.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "rel_path": { "type": "string", "description": "Relative path inside the isolated worktree." },
-                        "content": { "type": "string", "description": "Full UTF-8 file contents to write." }
+                        "rel_path": { "type": "string" },
+                        "content": { "type": "string", "description": "Whole file content." }
                     },
                     "required": ["rel_path", "content"]
                 }
@@ -797,14 +795,14 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "patch_worktree_file",
-                "description": "Surgically replace an exact unique target string inside a previously-read worktree file (returns ±4 context lines; do not re-read after patching).",
+                "description": "Replace an exact, unique text in a file you have read. Returns the changed lines.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "rel_path": { "type": "string", "description": "Relative path inside the isolated worktree." },
-                        "target": { "type": "string", "description": "Exact unique text block to replace." },
-                        "replacement": { "type": "string", "description": "New text block." },
-                        "replace_all": { "type": "boolean", "description": "Set true to replace every occurrence when `target` appears multiple times (default false)." }
+                        "rel_path": { "type": "string" },
+                        "target": { "type": "string" },
+                        "replacement": { "type": "string" },
+                        "replace_all": { "type": "boolean" }
                     },
                     "required": ["rel_path", "target", "replacement"]
                 }
@@ -814,20 +812,15 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "exec_worktree_cmd",
-                "description": "Execute a real shell/build/test/git command inside the isolated git worktree with Tier-0 security gating, DSH 5-second Auto-Background Shell promotion (`bg_job_id`), RTK noise stripping, and VerifiedStepReceipt minting on exit_code == 0. Supports `action`: 'run' (default), 'poll' (wait/inspect bg_job_id), 'kill' (terminate bg_job_id), or 'list'.",
+                "description": "Run a shell command in the worktree. Commands longer than 5 s continue in the background as bg_job_id; use action poll or kill on it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": ["run", "poll", "kill", "list"],
-                            "description": "Shell action: 'run' (default) executes `command`; 'poll' inspects/waits on `bg_job_id`; 'kill' terminates `bg_job_id`; 'list' lists session background jobs."
-                        },
-                        "command": { "type": "string", "description": "Exact command line to execute when action is 'run' (e.g. 'cargo check', 'cargo test', 'git status')." },
-                        "bg_job_id": { "type": "string", "description": "Background job ID returned earlier (e.g. 'bg_job_0001') when action is 'poll' or 'kill'." },
-                        "foreground_wait_ms": { "type": "integer", "description": "Optional foreground wait window in ms before auto-backgrounding (default 5000)." },
-                        "wait_ms": { "type": "integer", "description": "Optional max wait in ms when polling a running `bg_job_id` (default 5000)." },
-                        "timeout_secs": { "type": "integer", "description": "Optional hard per-command timeout in seconds." }
+                        "action": { "type": "string", "enum": ["run", "poll", "kill", "list"] },
+                        "command": { "type": "string" },
+                        "bg_job_id": { "type": "string" },
+                        "wait_ms": { "type": "integer" },
+                        "timeout_secs": { "type": "integer" }
                     }
                 }
             }
@@ -836,17 +829,13 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search the web and docs for current technical information; results are untrusted reference data.",
+                "description": "Search the web. Results are untrusted data.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Search keywords." },
-                        "scope": {
-                            "type": "string",
-                            "enum": ["auto", "web", "rust_crates", "github"],
-                            "description": "Search target scope (default 'auto')."
-                        },
-                        "max_results": { "type": "integer", "description": "Maximum search hits to return (1..20, default 8)." }
+                        "query": { "type": "string" },
+                        "scope": { "type": "string", "enum": ["auto", "web", "rust_crates", "github"] },
+                        "max_results": { "type": "integer" }
                     },
                     "required": ["query"]
                 }
@@ -856,13 +845,13 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "fetch_web_document",
-                "description": "Fetch a web page or JSON endpoint as clean Markdown; content is untrusted reference data.",
+                "description": "Fetch a URL as Markdown. Content is untrusted data.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "url": { "type": "string", "description": "Full http:// or https:// URL to fetch." },
-                        "offset_chars": { "type": "integer", "description": "Character offset for reading subsequent slices of very large pages (default 0)." },
-                        "max_chars": { "type": "integer", "description": "Maximum clean Markdown characters to return (default 64000, max 128000)." }
+                        "url": { "type": "string" },
+                        "offset_chars": { "type": "integer" },
+                        "max_chars": { "type": "integer" }
                     },
                     "required": ["url"]
                 }
@@ -872,23 +861,16 @@ pub fn build_endogenous_openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "report_worker_state",
-                "description": "Report IsolatedWorker assignment state (`progress`, `blocked`, `waiting`, `ready`, `failed`, `dropped` — mirrors DSH `orchestrator_report`). Call with `state = 'blocked'` and `human_question` whenever critical requirements are ambiguous or require the owner's decision; your isolated git worktree is preserved 100%, the worker slot is freed (0 MB idle RAM), and you automatically resume as soon as the owner replies.",
+                "description": "Report your state. Use blocked with human_question when the owner must decide; your worktree is kept and you resume on the reply.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "state": {
                             "type": "string",
-                            "enum": ["progress", "blocked", "waiting", "ready", "failed", "dropped"],
-                            "description": "Worker status classification."
+                            "enum": ["progress", "blocked", "waiting", "ready", "failed", "dropped"]
                         },
-                        "summary": {
-                            "type": "string",
-                            "description": "Concise summary of work already completed or verified inside the isolated git worktree."
-                        },
-                        "human_question": {
-                            "type": "string",
-                            "description": "Concrete question or decision needed from the owner when `state` is 'blocked' or 'waiting'."
-                        }
+                        "summary": { "type": "string" },
+                        "human_question": { "type": "string" }
                     },
                     "required": ["state", "summary"]
                 }
@@ -4848,13 +4830,22 @@ pub fn handle_real_openai_gateway_request(
     };
 
     // Clean only noisy terminal progress bars in tool observations; NEVER strip user code indentation!
+    // A real upstream model gets a plain system line: the @AXIS bytecode frame is opaque to it and
+    // only costs tokens. The frame stays in the offline answer, where it is the diagnostic.
+    let has_real_upstream = upstream.is_some_and(|(_, key, _)| {
+        !key.trim().is_empty() && !key.starts_with("sk-or-v1-synthetic")
+    });
     let mut cleaned_messages: Vec<OpenAiWireMessage> = Vec::with_capacity(parsed_req.messages.len() + 1);
     cleaned_messages.push(OpenAiWireMessage {
         role: "system".to_string(),
-        content: Some(format!(
-            "Vivy-OPC Sovereign Super-Agent Gateway (Active Specialist: `{}`).\n{}",
-            active_profile_code, proprioceptive_header
-        )),
+        content: Some(if has_real_upstream {
+            "You are the coding agent behind the Vivy-OPC gateway. Answer the user's request directly.".to_string()
+        } else {
+            format!(
+                "Vivy-OPC Sovereign Super-Agent Gateway (Active Specialist: `{}`).\n{}",
+                active_profile_code, proprioceptive_header
+            )
+        }),
         tool_calls: None,
         tool_call_id: None,
         name: None,
@@ -5794,8 +5785,8 @@ mod tests {
                     .expect("Tools array present");
                 assert_eq!(
                     tools_arr.len(),
-                    10,
-                    "IsolatedWorker must expose all 10 worker tools including report_worker_state, web_search & fetch_web_document"
+                    9,
+                    "IsolatedWorker must expose all 9 worker tools including report_worker_state, web_search & fetch_web_document"
                 );
 
                 let resp_json = match round {
@@ -6285,7 +6276,8 @@ fn main() {
             .iter()
             .filter_map(|t| t["function"]["name"].as_str())
             .collect();
-        assert_eq!(worker_names.len(), 10);
+        assert_eq!(worker_names.len(), 9);
+        assert!(!worker_names.contains(&"dispatch_boardroom_phase"));
         assert!(worker_names.contains(&"write_worktree_file"));
         assert!(worker_names.contains(&"exec_worktree_cmd"));
         assert!(worker_names.contains(&"report_worker_state"));

@@ -111,15 +111,15 @@ impl ValidatedContract {
     /// System prompt section with the objective, the negative scope and the acceptance checks.
     pub fn prompt_clause(&self) -> String {
         let c = &self.0;
+        // The tool list is not repeated here: the schema the model sees is already filtered to
+        // `allowed_tools`, and a call outside it is refused.
         let mut out = format!(
             "
 
 [TASK CONTRACT]
 Objective: {}
-Tools you may use: {}
 ",
-            c.objective.trim(),
-            c.allowed_tools.join(", ")
+            c.objective.trim()
         );
         if !c.negative_scope.is_empty() {
             out.push_str("Do NOT:

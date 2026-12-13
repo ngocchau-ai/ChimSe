@@ -103,9 +103,18 @@ pub fn vivy_user_prompt(ctx: &QuestionContext<'_>) -> String {
 
 /// Read Vivy's reply. `Ok(answer)` only for a non-empty `ANSWER:`; anything else is `Err(why)`.
 pub fn parse_vivy_reply(raw: &str) -> Result<String, String> {
-    let text = raw.trim();
+    // Smart models often think aloud first; take the first line that starts with a verdict.
+    let text = raw
+        .lines()
+        .position(|l| {
+            let l = l.trim_start().trim_start_matches(['*', '#', '-', ' ']);
+            strip_ascii_prefix(l, "ANSWER").is_some() || strip_ascii_prefix(l, "ESCALATE").is_some()
+        })
+        .map(|i| raw.lines().skip(i).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_else(|| raw.to_string());
+    let text = text.trim().trim_start_matches(['*', '#', '-', ' ']);
     if let Some(rest) = strip_ascii_prefix(text, "ESCALATE") {
-        let why = rest.trim_start_matches(':').trim();
+        let why = rest.trim_start_matches([':', '*', ' ']).trim();
         return Err(if why.is_empty() {
             "Vivy chuyển lên chủ sở hữu".to_string()
         } else {
@@ -113,7 +122,7 @@ pub fn parse_vivy_reply(raw: &str) -> Result<String, String> {
         });
     }
     if let Some(rest) = strip_ascii_prefix(text, "ANSWER") {
-        let answer = rest.trim_start_matches(':').trim();
+        let answer = rest.trim_start_matches([':', '*', ' ']).trim();
         if !answer.is_empty() {
             return Ok(answer.to_string());
         }
@@ -210,6 +219,12 @@ mod tests {
         assert!(parse_vivy_reply("ANSWER:   ").is_err());
         assert!(parse_vivy_reply("Chắc là 9090").is_err());
         assert!(parse_vivy_reply("").is_err());
+        // Thinking before the verdict is fine.
+        assert_eq!(
+            parse_vivy_reply("Xét ngữ cảnh thì cổng mặc định hợp lý.\n**ANSWER:** 9090"),
+            Ok("9090".to_string())
+        );
+        assert!(parse_vivy_reply("Nghĩ một chút.\nESCALATE: cần anh chọn").is_err());
     }
 
     #[test]

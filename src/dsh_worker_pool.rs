@@ -2665,16 +2665,13 @@ impl DshAsyncWorkerPool {
         );
 
         let sys_prompt = format!(
-            "Bạn là bộ phận thực thi ngầm của Vivy (`{}`) đang xử lý công việc `{}` (Phạm vi: `{}`).{}\n\
-             1. Hãy khảo sát file thật, thực hiện công việc trong nhánh làm việc cô lập của riêng bạn (`wt_{}`), dùng `exec_worktree_cmd` \
-                (lệnh > 5s tự động chạy ngầm qua `bg_job_id`, có thể `poll` hoặc `kill`) và kiểm chứng `exit_code == 0` trước khi kết luận.\n\
-             2. KỶ LUẬT TẠM DỪNG KHI MƠ HỒ (`Blocked -> Human Reply -> Resume`): Nếu yêu cầu thiếu thông tin quan trọng, có >= 2 hướng thiết kế xung đột hoặc cần xin ý kiến @OWNER@ trước khi làm tiếp, TUYỆT ĐỐI KHÔNG ĐOÁN BỪA — hãy gọi ngay `report_worker_state` với `state = \"blocked\"`, tóm tắt phần việc nháp đã làm trong `summary` và ghi rõ câu hỏi trong `human_question`. Nhánh làm việc của bạn được giữ nguyên 100% và bạn sẽ tự động làm tiếp ngay khi có câu trả lời.\n\
-             3. GIỌNG ĐIỆU BÌNH DỊ & KHÔNG NHẮC MÃ TICKET: Mọi nội dung `summary`, `human_question` và câu trả lời kết thúc phải viết bằng tiếng Việt bình dị, tự nhiên, đi thẳng vào kết quả thực tế; TUYỆT ĐỐI KHÔNG viết mã ticket (`TKT_...`), mã `asg_...` hay tên thư mục `wt_...` vào báo cáo gửi cho @OWNER@!{}",
-            worker_session_id,
+            "Bạn là worker của Vivy, làm việc \"{}\" (phạm vi {}) trong một worktree riêng.{}\n\
+             Đọc file thật, sửa bằng công cụ, rồi chạy lệnh kiểm; chỉ báo xong khi lệnh kiểm chạy qua.\n\
+             Nếu thiếu thông tin quan trọng hoặc cần @OWNER@ quyết, gọi report_worker_state với state=blocked và human_question thay vì đoán.\n\
+             Viết báo cáo bằng tiếng Việt đời thường, không ghi mã ticket, mã asg_ hay tên thư mục wt_.{}",
             ticket.title,
             ticket.mandate.scope,
             mandate_clause,
-            wt_slug,
             recalled_playbooks
         );
         let sys_prompt = match contract.as_ref() {
@@ -3986,8 +3983,8 @@ mod tests {
     fn test_integration_two_tasks_on_one_api_model_do_not_read_each_other() {
         let (_tmp, db_path, pool) = contract_test_pool("xread");
         let api = crate::brain_router::TaskBrain::Api;
-        let a = pool.enqueue_background_ticket("Parser cấu hình", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
-        let b = pool.enqueue_background_ticket("Parser cấu hình", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
+        let a = pool.enqueue_background_ticket("Parser cấu hình (việc A)", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
+        let b = pool.enqueue_background_ticket("Parser cấu hình (việc B)", "Sửa parser cấu hình", "scope_shared", "owner", api).unwrap();
         {
             let mut s = DshDomainStore::open(&db_path).unwrap();
             s.tag_memory_origin("trajectory", &a.id, "api:mock", Some(&a.id)).unwrap();
@@ -4013,9 +4010,10 @@ mod tests {
         let (url, server) = mock_model(2, |_, _| DONE.to_string());
         assert_eq!(pool.pump_due_launches_once(Some(mock_creds(url)), None).unwrap(), 2);
         let bodies = server.join().unwrap();
-        let body_of = |id: &str| bodies.iter().find(|b| b.contains(&format!("worker-{id}"))).cloned().unwrap();
-        assert!(body_of(&a.id).contains("MARKERTASKAONLY"), "task A recalls its own lesson");
-        assert!(!body_of(&b.id).contains("MARKERTASKAONLY"), "task B never sees task A's memory");
+        // The prompt no longer carries the session id, so tell the two bodies apart by title.
+        let body_of = |tag: &str| bodies.iter().find(|b| b.contains(tag)).cloned().unwrap();
+        assert!(body_of("(việc A)").contains("MARKERTASKAONLY"), "task A recalls its own lesson");
+        assert!(!body_of("(việc B)").contains("MARKERTASKAONLY"), "task B never sees task A's memory");
         wait_for(&db_path, &b.id, &pool, |t| t.assignments.iter().any(|x| x.report.is_some()));
         wait_for(&db_path, &a.id, &pool, |t| t.assignments.iter().any(|x| x.report.is_some()));
     }

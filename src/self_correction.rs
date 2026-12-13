@@ -138,7 +138,7 @@ pub fn corrective_delta(cause: RootCause, failure: &FailureSignal) -> Corrective
         failure.kind,
         code,
         cmd,
-        one_line(&failure.evidence, 500)
+        one_line(&failure.evidence, 1_500)
     ));
     let (forbidden_approach, required_direction) = match cause {
         RootCause::Misunderstood => (
