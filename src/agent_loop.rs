@@ -365,7 +365,7 @@ fn budget_before_call(
 }
 
 /// Complete verified outcome of an Autonomous Super-Agent execution loop.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AutonomousLoopOutcome {
     pub final_reply: String,
     pub rounds_executed: usize,
@@ -380,6 +380,9 @@ pub struct AutonomousLoopOutcome {
     pub total_prompt_tokens: u64,
     pub total_completion_tokens: u64,
     pub upstream_error: Option<String>,
+    /// Set when the loop ended without the model finishing: `rounds_exhausted:<n>` or
+    /// `stalled:<reason>`. The worker pool must not count such a run as done on its own.
+    pub stop_reason: Option<String>,
 }
 
 /// Handle to a real isolated `git worktree` (or isolated git sandbox when root has no commit HEAD).
@@ -1210,6 +1213,7 @@ fn execute_single_endogenous_tool_with_guard(
         }
     };
 
+
     let ensure_wt = |wt_opt: &mut Option<IsolatedWorktreeHandle>| -> Result<PathBuf, String> {
         if let Some(existing) = wt_opt {
             return Ok(existing.path.clone());
@@ -1400,10 +1404,7 @@ fn execute_single_endogenous_tool_with_guard(
         }
         "list_workspace_files" => {
             let rel = args.get("rel_path").and_then(|v| v.as_str()).unwrap_or(".");
-            let in_wt = args
-                .get("in_worktree")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let in_wt = wants_worktree(&args, cfg.role_mode, worktree.is_some());
             let max_entries = args
                 .get("max_entries")
                 .and_then(|v| v.as_u64())
@@ -1565,10 +1566,7 @@ fn execute_single_endogenous_tool_with_guard(
             }
 
             let rel = args.get("rel_path").and_then(|v| v.as_str()).unwrap_or("");
-            let in_wt = args
-                .get("in_worktree")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let in_wt = wants_worktree(&args, cfg.role_mode, worktree.is_some());
 
             let base = if in_wt {
                 match ensure_wt(worktree) {
@@ -1703,10 +1701,7 @@ fn execute_single_endogenous_tool_with_guard(
                 .unwrap_or("files_with_matches")
                 .trim();
             let rel_dir = args.get("rel_dir").and_then(|v| v.as_str()).unwrap_or(".");
-            let in_wt = args
-                .get("in_worktree")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let in_wt = wants_worktree(&args, cfg.role_mode, worktree.is_some());
             let case_sensitive = args
                 .get("case_sensitive")
                 .and_then(|v| v.as_bool())
@@ -3815,6 +3810,88 @@ fn execute_single_endogenous_tool_with_guard(
 
 /// Call the upstream OpenAI-compatible model with adaptive `max_tokens` retry ONLY if the upstream
 /// billing layer returns HTTP 402 / credit pre-reservation rejection on large `max_tokens`.
+/// Whether a read/list/search tool call targets the worktree. Once a worker has a worktree it
+/// writes there, so its reads default there too; otherwise a read after a patch sees the stale
+/// main-repo copy and the next patch fails as stale. Before any worktree exists both copies are
+/// the same, so reads stay on the workspace and open no worktree.
+fn wants_worktree(args: &Value, role: AgentRoleMode, has_worktree: bool) -> bool {
+    args.get("in_worktree")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(role == AgentRoleMode::IsolatedWorker && has_worktree)
+}
+
+/// One tool-free chat completion with the same quota gate, token accounting and transient
+/// retry as the agent loop. For gateways (Telegram) that only need a conversational answer.
+pub fn chat_completion_once(
+    endpoint_url: &str,
+    api_key: &str,
+    model_name: &str,
+    provider_id: Option<&str>,
+    messages: &[OpenAiWireMessage],
+    max_tokens: u32,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let upstream = UpstreamEndpoint {
+        url: endpoint_url,
+        api_key,
+        model_name,
+        timeout_secs,
+        provider_id,
+    };
+    let (parsed, _) = call_upstream_with_transient_retry(|| {
+        call_upstream_with_adaptive_tokens(&upstream, messages, None, max_tokens, 0.3)
+    })?;
+    let text = extract_content_text(&parsed.choices[0].message.content);
+    if text.trim().is_empty() {
+        Err("EMPTY_UPSTREAM_REPLY".to_string())
+    } else {
+        Ok(text)
+    }
+}
+
+/// Retries a round's upstream call on a passing failure (429 per-minute, 408, 5xx, timeout)
+/// with backoff, so one hiccup at round 20 does not throw away the whole conversation.
+/// Daily-quota and other errors return at once (the pool rotates providers for those).
+/// `VIVY_OPC_UPSTREAM_RETRY_BASE_MS` sets the first delay (default 2000; 0 disables retries).
+fn call_upstream_with_transient_retry<T>(call: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    // Tests run with no in-loop retry unless they set the variable, so mock servers stay simple.
+    let default_ms = if cfg!(test) { 0 } else { 2_000 };
+    let base_ms: u64 = std::env::var("VIVY_OPC_UPSTREAM_RETRY_BASE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default_ms);
+    let delays: &[u64] = if base_ms == 0 {
+        &[]
+    } else {
+        &[base_ms, base_ms.saturating_mul(4)]
+    };
+    retry_transient_with_delays(delays, call)
+}
+
+fn retry_transient_with_delays<T>(
+    delays_ms: &[u64],
+    mut call: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut attempt = 0usize;
+    loop {
+        match call() {
+            Ok(v) => return Ok(v),
+            Err(err) => {
+                let transient = crate::quota_tracker::classify_upstream_error(&err)
+                    == crate::quota_tracker::UpstreamFailure::Transient;
+                match delays_ms.get(attempt) {
+                    Some(&wait_ms) if transient => {
+                        eprintln!("[agent_loop] transient upstream error, retry {} in {wait_ms} ms: {err}", attempt + 1);
+                        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                        attempt += 1;
+                    }
+                    _ => return Err(err),
+                }
+            }
+        }
+    }
+}
+
 fn call_upstream_with_adaptive_tokens(
     upstream: &UpstreamEndpoint<'_>,
     messages: &[OpenAiWireMessage],
@@ -3979,6 +4056,7 @@ pub fn run_autonomous_agent_loop(
     let mut rounds_executed = 0usize;
     let max_rounds = cfg.max_tool_rounds.max(1);
     let static_tools_schema = build_tools_schema_for_role(cfg.role_mode);
+    let mut stalled_reason: Option<String> = None;
 
     let upstream_ep = UpstreamEndpoint {
         url: endpoint_url,
@@ -4036,17 +4114,20 @@ pub fn run_autonomous_agent_loop(
                     is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                     total_prompt_tokens,
                     total_completion_tokens,
+                    stop_reason: None,
                     upstream_error: Some(budget_err),
                 };
             }
         };
-        let call_res = call_upstream_with_adaptive_tokens(
-            &upstream_ep,
-            &messages,
-            Some(round_tools_slice),
-            round_max_tokens,
-            0.3,
-        );
+        let call_res = call_upstream_with_transient_retry(|| {
+            call_upstream_with_adaptive_tokens(
+                &upstream_ep,
+                &messages,
+                Some(round_tools_slice),
+                round_max_tokens,
+                0.3,
+            )
+        });
 
         let (parsed, _) = match call_res {
             Ok(ok_pair) => ok_pair,
@@ -4064,6 +4145,7 @@ pub fn run_autonomous_agent_loop(
                     is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                     total_prompt_tokens,
                     total_completion_tokens,
+                    stop_reason: None,
                     upstream_error: Some(err_msg),
                 };
             }
@@ -4097,6 +4179,7 @@ pub fn run_autonomous_agent_loop(
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: None,
                 upstream_error: None,
             };
         }
@@ -4220,6 +4303,7 @@ pub fn run_autonomous_agent_loop(
                         MemoryRecordStatus::Hypothesis,
                         [0.0; 8],
                     );
+                    stalled_reason = Some(reason.clone());
                     if deadend_traps.len() < 12 && !deadend_traps.contains(&reason) {
                         deadend_traps.push(reason);
                     }
@@ -4250,6 +4334,7 @@ pub fn run_autonomous_agent_loop(
                         .unwrap_or(false),
                     total_prompt_tokens,
                     total_completion_tokens,
+                    stop_reason: None,
                     upstream_error: None,
                 };
             }
@@ -4276,6 +4361,7 @@ pub fn run_autonomous_agent_loop(
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: None,
                 upstream_error: Some(format!(
                     "{}: used {} tokens > cap {}",
                     TOKEN_BUDGET_EXCEEDED, used, cfg.mission_token_budget_cap
@@ -4284,13 +4370,18 @@ pub fn run_autonomous_agent_loop(
         }
     }
 
-    // Request a clean final synthesis turn without tools so the AI summarizes completed real work cleanly
+    // Only reached when the run did not finish by itself: rounds ran out or the stall breaker fired.
+    let stop_reason = Some(match stalled_reason.as_deref() {
+        Some(r) => format!("stalled:{r}"),
+        None => format!("rounds_exhausted:{max_rounds}"),
+    });
+    // One tool-free turn so the model reports honestly what is done and what is left.
     messages.push(OpenAiWireMessage {
         role: "user".to_string(),
-        content: Some(
-            "Hay tong hop ket qua thuc thi thuc te cua cac buoc cong cu vua chay va bao cao trung thuc, day du."
-                .to_string(),
-        ),
+        content: Some(format!(
+            "Run stopped before you finished ({}). Without tools, report briefly: what is done and verified, what is not done, and the next step.",
+            stop_reason.as_deref().unwrap_or_default()
+        )),
         tool_calls: None,
         tool_call_id: None,
         name: None,
@@ -4319,6 +4410,7 @@ pub fn run_autonomous_agent_loop(
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: stop_reason.clone(),
                 upstream_error: Some(budget_err),
             };
         }
@@ -4349,6 +4441,7 @@ pub fn run_autonomous_agent_loop(
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: stop_reason.clone(),
                 upstream_error: None,
             };
         }
@@ -4357,8 +4450,9 @@ pub fn run_autonomous_agent_loop(
     let summary_lines: Vec<String> = tool_traces.iter().map(|t| format!("- {}", t.summary)).collect();
     AutonomousLoopOutcome {
         final_reply: format!(
-            "Da hoan thanh {} vong thuc thi cong cu thuc te:\n{}",
+            "Stopped after {} tool rounds ({}), not finished:\n{}",
             rounds_executed,
+            stop_reason.as_deref().unwrap_or_default(),
             summary_lines.join("\n")
         ),
         rounds_executed,
@@ -4372,6 +4466,7 @@ pub fn run_autonomous_agent_loop(
         is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
         total_prompt_tokens,
         total_completion_tokens,
+        stop_reason,
         upstream_error: None,
     }
 }
@@ -4543,6 +4638,7 @@ where
                     is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                     total_prompt_tokens,
                     total_completion_tokens,
+                    stop_reason: None,
                     upstream_error: Some(err_msg),
                 };
             }
@@ -4564,6 +4660,7 @@ where
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: None,
                 upstream_error: None,
             };
         }
@@ -4665,6 +4762,7 @@ where
                 is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
                 total_prompt_tokens,
                 total_completion_tokens,
+                stop_reason: None,
                 upstream_error: None,
             };
         }
@@ -4688,6 +4786,7 @@ where
         is_git_worktree: worktree.as_ref().map(|w| w.is_git_worktree).unwrap_or(false),
         total_prompt_tokens,
         total_completion_tokens,
+        stop_reason: None,
         upstream_error: None,
     }
 }
@@ -5021,6 +5120,53 @@ pub fn handle_real_openai_gateway_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lean_worker_reads_follow_its_worktree_once_it_exists() {
+        let none = serde_json::json!({});
+        let off = serde_json::json!({"in_worktree": false});
+        let on = serde_json::json!({"in_worktree": true});
+        assert!(wants_worktree(&none, AgentRoleMode::IsolatedWorker, true));
+        assert!(!wants_worktree(&none, AgentRoleMode::IsolatedWorker, false));
+        assert!(!wants_worktree(&none, AgentRoleMode::ThinRouter, true));
+        assert!(!wants_worktree(&off, AgentRoleMode::IsolatedWorker, true));
+        assert!(wants_worktree(&on, AgentRoleMode::ThinRouter, false));
+    }
+
+    #[test]
+    fn lean_transient_upstream_error_is_retried_then_succeeds() {
+        let mut calls = 0;
+        let out = retry_transient_with_delays(&[0, 0], || {
+            calls += 1;
+            if calls < 3 { Err("HTTP 503 overloaded".to_string()) } else { Ok(7) }
+        });
+        assert_eq!(out, Ok(7));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn lean_daily_quota_and_other_errors_are_not_retried() {
+        for err in ["HTTP 429 RESOURCE_EXHAUSTED quota per day", "HTTP 401 bad key"] {
+            let mut calls = 0;
+            let out: Result<(), String> = retry_transient_with_delays(&[0, 0], || {
+                calls += 1;
+                Err(err.to_string())
+            });
+            assert!(out.is_err());
+            assert_eq!(calls, 1, "{err}");
+        }
+    }
+
+    #[test]
+    fn lean_transient_retry_gives_up_after_its_delays() {
+        let mut calls = 0;
+        let out: Result<(), String> = retry_transient_with_delays(&[0, 0], || {
+            calls += 1;
+            Err("HTTP 502".to_string())
+        });
+        assert!(out.is_err());
+        assert_eq!(calls, 3);
+    }
 
     #[test]
     fn openai_curl_argv_holds_no_secret() {

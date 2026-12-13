@@ -732,10 +732,12 @@ fn execute_authorized_telegram_command(
                     )
                 }
                 crate::boardroom_workflow::CeoIntakeKind::CasualChat => {
-                    // S1: the brain router picks the source; this gateway has no API client, so
-                    // an `api` chat brain falls over to Vivy only as the router's labelled failover.
-                    let routed_vivy = allow_live_network
-                        && match telegram_chat_route(workspace_root) {
+                    // S1: the brain router picks the source. An `api` chat brain answers through
+                    // the owner's provider order (same vault and policy as web chat); Vivy answers
+                    // natively; if neither can, the fixed greeting below is the fallback.
+                    if allow_live_network {
+                        let vault = load_api_vault(workspace_root);
+                        match telegram_chat_route(workspace_root, &vault.provider_runtime()) {
                             Ok(d) => {
                                 if !d.fallback_from.is_empty() {
                                     eprintln!(
@@ -744,30 +746,19 @@ fn execute_authorized_telegram_command(
                                         d.fallback_from
                                     );
                                 }
-                                matches!(d.source, crate::brain_router::BrainSource::VivyMoe { .. })
+                                let reply = match d.source {
+                                    crate::brain_router::BrainSource::ExternalApi { provider_id } => {
+                                        telegram_api_chat(&vault, &provider_id, raw_text)
+                                    }
+                                    crate::brain_router::BrainSource::VivyMoe { .. } => {
+                                        telegram_vivy_chat(raw_text)
+                                    }
+                                };
+                                if let Some(reply) = reply {
+                                    return crate::organs::sanitize_natural_language_reply(&reply);
+                                }
                             }
-                            Err(e) => {
-                                eprintln!("[brain_router] telegram chat held: {e}");
-                                false
-                            }
-                        };
-                    if routed_vivy {
-                        let brain_cfg = crate::vivy1_bridge::Vivy1BrainConfig::default();
-                        {
-                            let chat_prompt = format!(
-                                "Bạn là Vivy, cộng sự AI thân thiện của @OWNER@. Hãy giữ vai trò trợ lý thông minh, trả lời ngắn gọn, tự nhiên bằng tiếng Việt đời thường, xưng em gọi @OWNER@; TUYỆT ĐỐI KHÔNG viết code, script, lệnh terminal, JSON hay ký hiệu lập trình nào.\n@Owner@ nhắn: {}",
-                                raw_text
-                            );
-                            let chat_prompt = crate::brain_router::personalize(&chat_prompt);
-                            if let Ok(out) = crate::vivy1_bridge::invoke_vivy1_two_pass_native(
-                                &brain_cfg,
-                                &chat_prompt,
-                                128,
-                            ) {
-                                return crate::organs::sanitize_natural_language_reply(
-                                    &out.reply_text,
-                                );
-                            }
+                            Err(e) => eprintln!("[brain_router] telegram chat held: {e}"),
                         }
                     }
                     "Chào @OWNER@! Em là Vivy, em đang trực sẵn sàng trò chuyện cùng anh đây ạ. Anh muốn bàn ý tưởng hay trao đổi gì cứ nhắn tự nhiên cho em nhé!".to_string()
@@ -788,19 +779,86 @@ fn telegram_intake_gate(workspace_root: &Path, message: &str) -> Option<String> 
     )
 }
 
-/// Route a Telegram chat turn: the owner's chat brain, no API providers on this gateway.
+/// Route a Telegram chat turn: the owner's chat brain over the vault's API providers.
 fn telegram_chat_route(
     workspace_root: &Path,
+    providers: &[crate::brain_router::ProviderRuntime],
 ) -> Result<crate::brain_router::RouteDecision, crate::brain_router::RouteError> {
     let policy = crate::brain_router::BrainPolicy::load(workspace_root).unwrap_or_default();
     crate::brain_router::select(
         crate::brain_router::RouteRequest::Task(policy.chat_brain),
         crate::brain_router::env_override(),
         &policy,
-        &[],
+        providers,
         crate::quota_tracker::now_unix(),
         crate::brain_router::vivy_native_readiness,
     )
+}
+
+/// The owner's API vault (keys and provider policy) as the daemon keeps it on disk.
+fn load_api_vault(workspace_root: &Path) -> crate::organs::ApiProviderVault {
+    let path = workspace_root.join("config/api_vault.conf");
+    let mut vault = crate::organs::ApiProviderVault::new(&path.to_string_lossy());
+    vault.load_from_disk_if_present();
+    vault
+}
+
+/// Short system prompt for Telegram chat, shared by both brains.
+fn telegram_chat_system_prompt() -> String {
+    crate::brain_router::personalize(
+        "Bạn là Vivy, cộng sự AI của @OWNER@. Trả lời ngắn gọn, tự nhiên bằng tiếng Việt, xưng em gọi @OWNER@. Đây là kênh chat Telegram, không chạy lệnh hay sửa code ở đây.",
+    )
+}
+
+/// One API answer for a Telegram chat turn; `None` when the call fails (logged).
+fn telegram_api_chat(
+    vault: &crate::organs::ApiProviderVault,
+    provider_id: &str,
+    user_text: &str,
+) -> Option<String> {
+    let entry = vault.entries.iter().find(|e| e.provider_id == provider_id)?;
+    let msg = |role: &str, content: String| crate::agent_loop::OpenAiWireMessage {
+        role: role.to_string(),
+        content: Some(content),
+        tool_calls: None,
+        tool_call_id: None,
+        name: None,
+    };
+    let messages = [
+        msg("system", telegram_chat_system_prompt()),
+        msg("user", user_text.to_string()),
+    ];
+    let url = format!("{}/chat/completions", entry.base_url.trim_end_matches('/'));
+    match crate::agent_loop::chat_completion_once(
+        &url,
+        &entry.api_key,
+        &entry.model_name,
+        Some(&entry.provider_id),
+        &messages,
+        1_024,
+        60,
+    ) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            if crate::quota_tracker::classify_upstream_error(&e)
+                == crate::quota_tracker::UpstreamFailure::DailyQuota
+            {
+                crate::quota_tracker::mark_daily_quota(provider_id, crate::quota_tracker::now_unix(), None);
+            }
+            eprintln!("[telegram] api chat via {provider_id} failed: {e}");
+            None
+        }
+    }
+}
+
+/// One Vivy native answer for a Telegram chat turn; `None` when Vivy cannot answer.
+fn telegram_vivy_chat(user_text: &str) -> Option<String> {
+    let brain_cfg = crate::vivy1_bridge::Vivy1BrainConfig::default();
+    let prompt = format!("{}\n@Owner@ nhắn: {}", telegram_chat_system_prompt(), user_text);
+    let prompt = crate::brain_router::personalize(&prompt);
+    crate::vivy1_bridge::invoke_vivy1_two_pass_native(&brain_cfg, &prompt, 128)
+        .ok()
+        .map(|out| out.reply_text)
 }
 
 /// Process a Telegram `getUpdates` JSON response:

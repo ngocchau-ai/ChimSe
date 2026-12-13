@@ -968,6 +968,39 @@ impl OwnerAlert {
     }
 }
 
+/// A run that stopped on its own (rounds ran out or the stall breaker fired) is not done.
+/// With a contract the Audit Gate decides as usual. Without one, nothing proves the work, so the
+/// run is turned into `Blocked`: the ticket stays open, the worktree is kept, and Vivy (then the
+/// owner) is asked how to go on, instead of the run being filed as finished.
+pub fn settle_unfinished_run(
+    mut outcome: crate::agent_loop::AutonomousLoopOutcome,
+    has_contract: bool,
+) -> crate::agent_loop::AutonomousLoopOutcome {
+    let Some(reason) = outcome.stop_reason.clone() else {
+        return outcome;
+    };
+    let reported_terminal = outcome
+        .worker_report
+        .as_ref()
+        .is_some_and(|r| r.state != DshReportState::Progress);
+    if has_contract || reported_terminal || outcome.upstream_error.is_some() {
+        return outcome;
+    }
+    let summary = if outcome.final_reply.trim().is_empty() {
+        format!("Dừng giữa chừng ({reason}), chưa xong.")
+    } else {
+        outcome.final_reply.clone()
+    };
+    outcome.worker_report = Some(crate::agent_loop::WorkerReportedState {
+        state: DshReportState::Blocked,
+        summary,
+        human_question: Some(format!(
+            "Em dừng giữa chừng ({reason}). @OWNER@ muốn em làm tiếp trên nhánh này, đổi cách làm, hay bỏ việc này?"
+        )),
+    });
+    outcome
+}
+
 /// Port of DSH `transient(error)` (`src/executor/dsh.ts` lines 44-55):
 /// Identifies passing network or LLM provider failures (HTTP 408, 429, 500..=504, connection reset/refused/timeout).
 pub fn is_transient_upstream_error(err_text: &str) -> bool {
@@ -1625,26 +1658,39 @@ impl DshAsyncWorkerPool {
             return Ok(0);
         }
 
-        // Autonomous RAM Health Governor (`M9`): pause new background ticket launches in Red Zone (`>85%` RAM or `<2GB` free).
+        // RAM governor (`M9`). A local Vivy ticket loads the model, so it waits in the red zone
+        // (`>85%` RAM or `<2GB` free). An API ticket only runs tools (builds, tests), so it waits
+        // only when the host is near the edge (`>=95%` RAM or `<1GB` free).
         #[cfg(not(test))]
-        {
-            let health_gov = crate::vivy1_swarm::capture_live_autonomous_health_governor();
-            if health_gov.accept_new_bg_tickets == 0 {
-                let store = DshDomainStore::open(&self.sqlite_path)?;
-                let now_ms = now_epoch_ms();
-                let due = store.claim_due_effects("launch", now_ms, 4, false)?;
-                for row in due {
-                    let _ = store.defer_effect_later(
-                        &row.kind,
-                        &row.effect_key,
-                        row.seq,
-                        row.generation,
-                        5_000,
-                        now_ms,
-                    );
-                }
-                return Ok(0);
+        let (ram_red_for_vivy, ram_critical) = {
+            let snap = crate::body_organs::capture_body_summary_c();
+            let gov = crate::vivy1_swarm::evaluate_autonomous_health_governor(
+                snap.memory_load_percent,
+                snap.available_ram_mb,
+                snap.logical_cores,
+            );
+            (
+                gov.accept_new_bg_tickets == 0,
+                snap.memory_load_percent >= 95 || snap.available_ram_mb < 1_024,
+            )
+        };
+        #[cfg(test)]
+        let (ram_red_for_vivy, ram_critical) = (false, false);
+        if ram_critical {
+            let store = DshDomainStore::open(&self.sqlite_path)?;
+            let now_ms = now_epoch_ms();
+            let due = store.claim_due_effects("launch", now_ms, 4, false)?;
+            for row in due {
+                let _ = store.defer_effect_later(
+                    &row.kind,
+                    &row.effect_key,
+                    row.seq,
+                    row.generation,
+                    5_000,
+                    now_ms,
+                );
             }
+            return Ok(0);
         }
 
         let store = DshDomainStore::open(&self.sqlite_path)?;
@@ -1813,6 +1859,21 @@ impl DshAsyncWorkerPool {
                     continue;
                 }
             };
+
+            if use_vivy1_native && ram_red_for_vivy {
+                eprintln!("[ram] ticket {} (vivy) waits: host RAM in the red zone", ticket.id);
+                if let Ok(s) = DshDomainStore::open(&self.sqlite_path) {
+                    let _ = s.defer_effect_later(
+                        &row.kind,
+                        &row.effect_key,
+                        row.seq,
+                        row.generation,
+                        5_000,
+                        now_epoch_ms(),
+                    );
+                }
+                continue;
+            }
 
             let worker_session_id = format!("worker-{}", ticket.id);
             let still_live = self.live_tickets.lock().map(|g| g.contains(&ticket.id)).unwrap_or(false);
@@ -2666,6 +2727,7 @@ impl DshAsyncWorkerPool {
             ],
             &cfg,
         );
+        let outcome = settle_unfinished_run(outcome, contract.is_some());
 
         // Clean up any leftover background shell processes owned by this worker assignment (DSH `stopBackground` / `killJobs`)
         let _ = self
@@ -3422,6 +3484,36 @@ fn sanitize_worker_slug(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lean_stopped_outcome(stop: Option<&str>) -> crate::agent_loop::AutonomousLoopOutcome {
+        crate::agent_loop::AutonomousLoopOutcome {
+            final_reply: "half done".to_string(),
+            stop_reason: stop.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lean_run_that_hit_round_cap_is_blocked_not_ready() {
+        let out = settle_unfinished_run(lean_stopped_outcome(Some("rounds_exhausted:24")), false);
+        let report = out.worker_report.expect("report");
+        assert!(matches!(report.state, crate::dsh_store::DshReportState::Blocked));
+        assert!(report.human_question.unwrap().contains("rounds_exhausted:24"));
+    }
+
+    #[test]
+    fn lean_settle_leaves_finished_or_contracted_runs_alone() {
+        assert!(settle_unfinished_run(lean_stopped_outcome(None), false).worker_report.is_none());
+        assert!(settle_unfinished_run(lean_stopped_outcome(Some("stalled:x")), true).worker_report.is_none());
+        let mut ready = lean_stopped_outcome(Some("rounds_exhausted:24"));
+        ready.worker_report = Some(crate::agent_loop::WorkerReportedState {
+            state: crate::dsh_store::DshReportState::Ready,
+            summary: "done".into(),
+            human_question: None,
+        });
+        let out = settle_unfinished_run(ready, false);
+        assert!(matches!(out.worker_report.unwrap().state, crate::dsh_store::DshReportState::Ready));
+    }
     use std::io::Write;
     use std::net::TcpListener;
 

@@ -135,6 +135,131 @@ pub fn classify_text_risk(text: &str) -> RiskTier {
     }
 }
 
+/// Risk tier of a shell command, judged by what each piece of the command runs (program and
+/// subcommand), not by words that happen to appear in its arguments. `rg password src` or
+/// `cargo test deferred_tool_registry` stay R1; `git push`, `sudo ...`, `cargo install`,
+/// `bash -c "npm publish"` or a script named `deploy.sh` are still R2/R3.
+pub fn classify_command_risk(command: &str) -> RiskTier {
+    let mut norm = command.to_lowercase();
+    for (from, to) in [
+        ("$(", " ; "),
+        ("`", " ; "),
+        ("(", " "),
+        (")", " "),
+        ("\"", " "),
+        ("'", " "),
+    ] {
+        norm = norm.replace(from, to);
+    }
+    norm.split(['\n', ';', '|', '&'])
+        .map(classify_command_segment)
+        .max()
+        .unwrap_or(RiskTier::R1WorkspaceReversible)
+}
+
+/// Programs that only run another command; the real program follows them.
+const COMMAND_WRAPPERS: &[&str] = &[
+    "env", "nohup", "time", "exec", "xargs", "nice", "timeout", "command", "call", "start", "bash",
+    "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "npx", "bunx",
+];
+
+/// Programs that change the system, its services or permissions (R2) wherever they appear.
+const R2_PROGRAMS: &[&str] = &[
+    "sudo", "doas", "runas", "su", "netsh", "setx", "systemctl", "service", "winget", "choco",
+    "apt", "apt-get", "yum", "dnf", "pacman", "zypper", "chmod", "chown", "install", "ufw",
+    "iptables", "firewall-cmd", "printenv", "regedit", "schtasks", "crontab",
+    "set-executionpolicy", "set-itemproperty", "new-itemproperty",
+];
+
+/// Paths that hold credentials; touching them is R2 whatever the program.
+const CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh/", "id_rsa", "id_ed25519", ".aws/", ".netrc", ".git-credentials", "api_vault",
+    "admin_token", ".npmrc", ".pypirc", "credentials.json",
+];
+
+fn classify_command_segment(segment: &str) -> RiskTier {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    if tokens
+        .iter()
+        .any(|t| CREDENTIAL_PATHS.iter().any(|c| t.contains(c)))
+    {
+        return RiskTier::R2SystemOrConfig;
+    }
+    // Skip `FOO=1`, wrapper programs and their flags (`bash -c`, `cmd /c`, `timeout 30`).
+    let mut i = 0;
+    while let Some(t) = tokens.get(i) {
+        let base = program_basename(t);
+        let is_assignment = t.contains('=') && !t.starts_with('-') && !t.contains('/');
+        let is_flag = t.starts_with('-') || (t.starts_with('/') && t.len() <= 3);
+        let is_number = t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == 's');
+        if is_assignment || is_flag || is_number || COMMAND_WRAPPERS.contains(&base.as_str()) {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(prog_tok) = tokens.get(i) else {
+        return RiskTier::R1WorkspaceReversible;
+    };
+    let prog = program_basename(prog_tok);
+    let rest = &tokens[i + 1..];
+    let sub = rest.iter().find(|t| !t.starts_with('-')).copied().unwrap_or("");
+    let has = |w: &str| rest.contains(&w);
+
+    let r3 = prog.contains("deploy")
+        || prog.contains("publish")
+        || match prog.as_str() {
+            "git" => sub == "push",
+            "cargo" => sub == "publish",
+            "npm" | "pnpm" | "yarn" | "bun" => sub == "publish",
+            "twine" => sub == "upload",
+            "docker" | "podman" => sub == "push",
+            "gh" => sub == "release" || (sub == "pr" && has("merge")),
+            "kubectl" => matches!(sub, "apply" | "delete" | "create"),
+            "terraform" | "tofu" => matches!(sub, "apply" | "destroy"),
+            "vercel" => sub == "deploy" || has("--prod"),
+            "netlify" | "fly" | "flyctl" | "firebase" | "wrangler" => sub == "deploy",
+            "psql" | "mysql" | "sqlite3" | "sqlcmd" => {
+                let sql = rest.join(" ");
+                ["drop database", "drop table", "truncate table", "delete from"]
+                    .iter()
+                    .any(|m| sql.contains(m))
+            }
+            _ => false,
+        };
+    if r3 {
+        return RiskTier::R3ExternalIrreversible;
+    }
+    let r2 = R2_PROGRAMS.contains(&prog.as_str())
+        || match prog.as_str() {
+            "cargo" => sub == "install",
+            "pip" | "pip3" | "pipx" => sub == "install",
+            "uv" => sub == "install" || (sub == "pip" && has("install")) || sub == "tool",
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                sub == "global"
+                    || (matches!(sub, "install" | "i" | "add") && (has("-g") || has("--global")))
+            }
+            "brew" => matches!(sub, "install" | "uninstall"),
+            "reg" => matches!(sub, "add" | "delete" | "import"),
+            "sc" => matches!(sub, "stop" | "config" | "create" | "delete"),
+            "git" => sub == "config" && (has("--global") || has("--system")),
+            _ => false,
+        };
+    if r2 {
+        RiskTier::R2SystemOrConfig
+    } else {
+        RiskTier::R1WorkspaceReversible
+    }
+}
+
+fn program_basename(token: &str) -> String {
+    let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    name.trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".ps1")
+        .to_string()
+}
+
 /// Zone of an action. R2/R3 are always [`DecisionZone::Red`] (D3).
 pub fn decision_zone(action: ZoneAction<'_>) -> DecisionZone {
     let red_if_r2 = |text: &str, otherwise: DecisionZone| {
@@ -146,7 +271,13 @@ pub fn decision_zone(action: ZoneAction<'_>) -> DecisionZone {
     };
     match action {
         ZoneAction::ReadOrAnalyse | ZoneAction::WorktreeEdit => DecisionZone::Green,
-        ZoneAction::WorktreeCommand(cmd) => red_if_r2(cmd, DecisionZone::Green),
+        ZoneAction::WorktreeCommand(cmd) => {
+            if classify_command_risk(cmd) >= RiskTier::R2SystemOrConfig {
+                DecisionZone::Red
+            } else {
+                DecisionZone::Green
+            }
+        }
         ZoneAction::MergeAuditedResult | ZoneAction::StoreVerifiedLesson => DecisionZone::Yellow,
         ZoneAction::AnswerWorkerQuestion(q) => red_if_r2(q, DecisionZone::Yellow),
         ZoneAction::BudgetExceeded
@@ -992,6 +1123,32 @@ impl EndogenousTribunalEngine {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lean_command_risk_reads_the_program_not_substrings() {
+        use super::{classify_command_risk, RiskTier};
+        for cmd in [
+            "rg password src",
+            "cargo test deferred_tool_registry",
+            "cat x | sha256sum",
+            "grep -rn deploy docs",
+            "git status && git diff",
+        ] {
+            assert!(classify_command_risk(cmd) <= RiskTier::R1WorkspaceReversible, "{cmd}");
+        }
+        for cmd in [
+            "git push origin main",
+            "bash -c \"npm publish\"",
+            "./deploy.sh",
+            "cargo build && cargo publish",
+            "env FOO=1 terraform apply",
+        ] {
+            assert_eq!(classify_command_risk(cmd), RiskTier::R3ExternalIrreversible, "{cmd}");
+        }
+        for cmd in ["sudo ls", "cargo install ripgrep", "cat ~/.ssh/id_rsa", "git config --global user.name x"] {
+            assert!(classify_command_risk(cmd) >= RiskTier::R2SystemOrConfig, "{cmd}");
+        }
+    }
     #[test]
     fn startup_token_status_shows_no_token_characters() {
         let token = "QZX7W9981FJPRV4Y2M8HKC";

@@ -276,11 +276,12 @@ fn main() {
     }
 
     let daemon_mode = args.iter().any(|a| a == "--daemon");
+    // Local only by default; pass `--bind 0.0.0.0:3000` to open the daemon to the network.
     let bind_addr = args
         .windows(2)
         .find(|w| w[0] == "--bind")
         .map(|w| w[1].clone())
-        .unwrap_or_else(|| "0.0.0.0:3000".to_string());
+        .unwrap_or_else(|| "127.0.0.1:3000".to_string());
     println!("=========================================================================");
     println!("  VIVY-OPC FULL-STACK AUTONOMOUS AGENT COMPANY ENGINE (STEPS #1 -> #8)   ");
     println!("=========================================================================");

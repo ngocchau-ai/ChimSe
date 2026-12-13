@@ -352,6 +352,50 @@ pub fn is_provider_disabled_by_policy(id_or_url_or_model: &str) -> bool {
 
 /// `status` of an HTTP chat reply: `ok`, `token_budget_exceeded` (stopped at the owner's token
 /// cap) or `upstream_error` (the provider failed; the reply text carries the error).
+/// Most recent chat turns sent back to the model as context.
+pub const CHAT_CONTEXT_MAX_TURNS: usize = 8;
+/// Character budget for that context (about 3k tokens); the newest turns are kept first.
+pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 12_000;
+/// Longest single message kept in the context, so one pasted log cannot fill the budget.
+const CHAT_CONTEXT_MAX_MSG_CHARS: usize = 2_000;
+
+/// Recent (user, assistant) pairs, oldest first, without watchdog turns or internal ticket codes.
+/// Newest turns are taken first until `max_turns` or `char_budget` runs out.
+pub fn recent_chat_context(
+    history: &[UnifiedChatTurn],
+    max_turns: usize,
+    char_budget: usize,
+) -> Vec<(String, String)> {
+    let clip = |text: &str| -> String {
+        let clean = sanitize_chat_display_no_ticket_codes(text);
+        if clean.chars().count() <= CHAT_CONTEXT_MAX_MSG_CHARS {
+            clean
+        } else {
+            let mut cut: String = clean.chars().take(CHAT_CONTEXT_MAX_MSG_CHARS).collect();
+            cut.push_str(" …");
+            cut
+        }
+    };
+    let mut used = 0usize;
+    let mut picked = Vec::new();
+    for turn in history
+        .iter()
+        .rev()
+        .filter(|t| !t.auto_intent_kind.starts_with("WATCHDOG_"))
+        .take(max_turns)
+    {
+        let pair = (clip(&turn.user_message), clip(&turn.vivy_reply));
+        let size = pair.0.chars().count() + pair.1.chars().count();
+        if used + size > char_budget && !picked.is_empty() {
+            break;
+        }
+        used += size;
+        picked.push(pair);
+    }
+    picked.reverse();
+    picked
+}
+
 pub fn chat_turn_status(upstream_error: Option<&str>) -> &'static str {
     match upstream_error {
         None => "ok",
@@ -710,6 +754,7 @@ impl PendingChatRequest {
                         is_git_worktree: false,
                         total_prompt_tokens: (full_prompt.len() / 4).max(1) as u64,
                         total_completion_tokens: out.tokens_generated,
+                        stop_reason: None,
                         upstream_error: None,
                     });
                 }
@@ -727,6 +772,7 @@ impl PendingChatRequest {
                         is_git_worktree: false,
                         total_prompt_tokens: (full_prompt.len() / 4).max(1) as u64,
                         total_completion_tokens: 0,
+                        stop_reason: None,
                         upstream_error: Some(err),
                     });
                 }
@@ -1610,20 +1656,11 @@ impl ApiProviderVault {
                 tool_call_id: None,
                 name: None,
             });
-            for prev in self
-                .chat_history
-                .iter()
-                .filter(|t| !t.auto_intent_kind.starts_with("WATCHDOG_"))
-                .rev()
-                .take(2)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-            {
-                let clean_prev_u = sanitize_chat_display_no_ticket_codes(&prev.user_message);
-                let clean_prev_a = sanitize_chat_display_no_ticket_codes(&prev.vivy_reply);
-                let u_compact: String = clean_prev_u.chars().take(240).collect();
-                let a_compact: String = clean_prev_a.chars().take(240).collect();
+            for (u_compact, a_compact) in recent_chat_context(
+                &self.chat_history,
+                CHAT_CONTEXT_MAX_TURNS,
+                CHAT_CONTEXT_CHAR_BUDGET,
+            ) {
                 initial_agent_messages.push(crate::agent_loop::OpenAiWireMessage {
                     role: "user".to_string(),
                     content: Some(u_compact),
@@ -4158,6 +4195,43 @@ mod tests {
 
     use super::*;
     use crate::distill_vendor_repos_into_db1;
+
+    fn lean_turn(i: u64, kind: &str, len: usize) -> UnifiedChatTurn {
+        UnifiedChatTurn {
+            turn_id: i,
+            user_message: format!("q{i}"),
+            vivy_reply: "r".repeat(len),
+            auto_intent_kind: kind.to_string(),
+            auto_selected_builder: String::new(),
+            auto_selected_critic: String::new(),
+            tribunal_stage_gate: String::new(),
+            tribunal_score_bp: 0,
+            auto_actions_summary: String::new(),
+            upstream_provider_used: String::new(),
+            latency_ms: 0,
+        }
+    }
+
+    #[test]
+    fn lean_chat_context_keeps_recent_turns_oldest_first_and_skips_watchdog() {
+        let mut h: Vec<_> = (0..10).map(|i| lean_turn(i, "CHAT", 10)).collect();
+        h.push(lean_turn(10, "WATCHDOG_DIGEST", 10));
+        let ctx = recent_chat_context(&h, 8, 12_000);
+        assert_eq!(ctx.len(), 8);
+        assert_eq!(ctx.first().unwrap().0, "q2");
+        assert_eq!(ctx.last().unwrap().0, "q9");
+    }
+
+    #[test]
+    fn lean_chat_context_respects_budget_and_clips_long_replies() {
+        let h: Vec<_> = (0..5).map(|i| lean_turn(i, "CHAT", 5_000)).collect();
+        let ctx = recent_chat_context(&h, 8, 4_500);
+        assert_eq!(ctx.len(), 2);
+        assert!(ctx[0].1.ends_with(" …"));
+        assert!(ctx[0].1.chars().count() <= 2_002);
+        let one = recent_chat_context(&h[..1], 8, 10);
+        assert_eq!(one.len(), 1, "always keeps the newest turn");
+    }
 
     #[test]
     fn provider_probe_curl_argv_holds_no_secret() {

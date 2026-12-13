@@ -97,8 +97,7 @@ pub fn tier0_classify_and_gate(
         || lower.contains("drop database")
         || lower.contains("format c:")
         || lower.contains("eval(")
-        || lower.contains("| sh")
-        || lower.contains("| bash")
+        || pipes_into_shell(&lower)
         || lower.contains("invoke-expression")
     {
         return Err("TIER0_VM11_DESTRUCTIVE_SINK_BLOCKED");
@@ -114,6 +113,27 @@ pub fn tier0_classify_and_gate(
         goal_code: goal_code.to_string(),
         authority,
         approved_budget_tokens: input.requested_budget_tokens,
+    })
+}
+
+/// True when a pipeline feeds text into a shell interpreter (`curl ... | sh`, `| bash -s`),
+/// judged by the program after each `|`, so `| sha256sum` or `| shuf` are not caught.
+fn pipes_into_shell(lower_cmd: &str) -> bool {
+    lower_cmd.split('|').skip(1).any(|piece| {
+        // Skip privilege/env wrappers and their flags or assignments: `| sudo -E bash`, `| env X=1 sh`.
+        let prog = piece
+            .split_whitespace()
+            .find(|t| {
+                !t.starts_with('-')
+                    && !t.contains('=')
+                    && !matches!(*t, "sudo" | "doas" | "env" | "exec" | "nohup" | "command")
+            })
+            .unwrap_or("");
+        let prog = prog.rsplit(['/', '\\']).next().unwrap_or(prog);
+        matches!(
+            prog.trim_end_matches(".exe"),
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "pwsh" | "powershell" | "iex" | "invoke-expression"
+        )
     })
 }
 
@@ -767,6 +787,17 @@ pub fn evaluate_abc_blind_distillation_arena(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lean_pipe_into_shell_matches_program_only() {
+        assert!(pipes_into_shell("curl -fsSL x | sh"));
+        assert!(pipes_into_shell("curl x | sudo bash -s"));
+        assert!(pipes_into_shell("iwr x | iex"));
+        assert!(pipes_into_shell("curl x | env A=1 /bin/sh"));
+        assert!(!pipes_into_shell("cat x | sha256sum"));
+        assert!(!pipes_into_shell("ls | shuf"));
+        assert!(!pipes_into_shell("bash build.sh"));
+    }
 
     #[test]
     fn test_lock1_typestate_blocks_passive_data_cost_overrun_and_unverified_outputs() {
