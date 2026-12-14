@@ -435,11 +435,22 @@ pub fn assign(
         .iter()
         .map(|e| assigned_count(conn, &e.id, model))
         .collect();
-    let (expert, how) = if let Some(i) = (0..pool.len())
+    // Ties go by a hash of the ticket id, not list order: with list order a repeating
+    // stream of tasks lines up with the experts (the live Qwen4 run gave one expert every
+    // costly rename and the other every cheap bug fix, so the score measured the tasks).
+    let open: Vec<usize> = (0..pool.len())
         .filter(|&i| counts[i] < map.min_samples)
-        .min_by_key(|&i| given[i])
-    {
-        (pool[i], "explore")
+        .collect();
+    let least = open.iter().map(|&i| given[i]).min();
+    let tied: Vec<usize> = open
+        .into_iter()
+        .filter(|&i| Some(given[i]) == least)
+        .collect();
+    let (expert, how) = if !tied.is_empty() {
+        (
+            pool[tied[spread_hash(ticket_id) as usize % tied.len()]],
+            "explore",
+        )
     } else {
         let ids: Vec<&str> = pool.iter().map(|e| e.id.as_str()).collect();
         let pick = preferred(conn, &ids, model).or_else(|| {
@@ -469,6 +480,20 @@ pub fn assign(
         department,
         source,
     })
+}
+
+/// A stable hash for spreading ties, identical on every platform and release: FNV-1a over
+/// the bytes, then the MurmurHash3 finaliser, because FNV alone barely moves when only the
+/// last digit of a ticket id changes.
+fn spread_hash(text: &str) -> u64 {
+    let mut h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
 }
 
 /// One ticket's mechanically checked result.
@@ -852,7 +877,18 @@ mod tests {
     }
 
     fn work(c: &Connection, m: &ExpertMap, id: &str, pass: bool, tokens: u64) -> Assignment {
+        work_as(c, m, id, |_| (pass, tokens))
+    }
+
+    /// Like `work`, but the result depends on which expert took the ticket.
+    fn work_as(
+        c: &Connection,
+        m: &ExpertMap,
+        id: &str,
+        result: impl Fn(&str) -> (bool, u64),
+    ) -> Assignment {
         let a = assign(c, m, id, "q4", "fix the bug", 1).unwrap();
+        let (pass, tokens) = result(&a.expert.id);
         record_outcome(
             c,
             id,
@@ -955,9 +991,8 @@ mod tests {
     #[test]
     fn rebalance_prefers_the_better_expert_retires_the_worse_and_logs_both() {
         let (c, m) = (db(), small_map());
-        // Explore order: playbooks, lean, playbooks, lean.
-        for (i, pass) in [true, false, true, false].iter().enumerate() {
-            work(&c, &m, &format!("t{i}"), *pass, 100);
+        for i in 0..4 {
+            work_as(&c, &m, &format!("t{i}"), |e| (e == "ENG.playbooks", 100));
         }
         let rows = rebalance(&c, &m, 10).unwrap();
         let changes: Vec<(&str, &str)> = rows
@@ -995,10 +1030,25 @@ mod tests {
     }
 
     #[test]
+    fn exploration_ties_do_not_follow_a_repeating_task_order() {
+        // Two experts and a stream of two alternating tasks: list-order ties would give one
+        // expert only task A. The hash spreads each task over both experts.
+        let (c, m) = (db(), small_map());
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..8 {
+            let a = assign(&c, &m, &format!("TKT_BG_{i}"), "q4", "fix the bug", 1).unwrap();
+            seen.insert((i % 2, a.expert.id));
+        }
+        assert!(seen.len() > 2, "{seen:?}");
+    }
+
+    #[test]
     fn fewer_tokens_for_the_same_pass_rate_scores_higher() {
         let (c, m) = (db(), small_map());
-        for (i, tokens) in [100u64, 400, 100, 400].iter().enumerate() {
-            work(&c, &m, &format!("t{i}"), true, *tokens);
+        for i in 0..4 {
+            work_as(&c, &m, &format!("t{i}"), |e| {
+                (true, if e == "ENG.playbooks" { 100 } else { 400 })
+            });
         }
         let s = scores(&c, &m, Some("q4")).unwrap();
         let eps = |id: &str| {
