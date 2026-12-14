@@ -45,7 +45,7 @@ Thân thể không gắn cứng với một não nào. Mọi lượt suy luận 
 - Mỗi bản ghi bộ nhớ mới mang nguồn tạo `origin`: `vivy`, `api:<provider>` hoặc `human`, kèm task (bảng `dsh_memory_origin`). Bản ghi cũ chưa có nguồn tính là `vivy`. Bài học chưng cất kế thừa nguồn của quỹ đạo gốc.
 - Vivy đọc toàn bộ. Não API chỉ đọc vùng chung `api:*` cộng phạm vi chủ sở hữu cấp (bảng `memory_grants`: theo task, theo chủ đề, hoặc toàn bộ; cấp/thu hồi qua `/api/v1/memory/grants`).
 - Áp dụng khi nạp ký ức vào prompt, khi tìm FTS5/playbook, và ở công cụ đọc file: não API không mở được `memory/` khi chưa được cấp. `src/memory_gate.rs` giữ luật; lỗi khi tra quyền tính là "không cho" (fail closed).
-- Giới hạn đã biết: lệnh shell trong worktree chưa bị cổng này chặn.
+- Lệnh shell trong worktree cũng qua cổng này: lệnh chạm `memory/` hoặc có thể chạm tới nó (`find .`, `*`, `$`) bị từ chối, kèm cách làm được (công cụ đọc theo thư mục, hoặc ghi rõ thư mục con).
 
 ### 2.4. Ghi nhận mỗi lượt
 - Gateway OpenAI-compatible trả `vivy_agent_telemetry` mỗi lượt: `brain_source`, provider/model, token, nhãn điểm `score_label` (`api_run` | `vivy_moe`).
@@ -58,18 +58,18 @@ Cột "Trạng thái" chỉ ghi những gì có bằng chứng. "Có unit test" 
 
 | Năng lực | Module chính | Trạng thái |
 |---|---|---|
-| Tiếp nhận sự kiện `off` / `observe` / `auto`, chống trùng, gom lô | `gateway.rs`, `dsh_store.rs` | Có unit test. Chưa kiểm toán E2E. |
-| Bể worker `N+1` (1 slot ưu tiên cho người), tự đẩy lệnh > 5 s xuống nền | `dsh_worker_pool.rs` | Có unit test. Chưa kiểm toán E2E. |
-| Worktree cô lập + biên nhận bước | `foundry_locks.rs` | Có unit test. Chưa kiểm toán E2E. |
-| Vòng lặp công cụ nhiều lượt (đọc / vá / chạy / kiểm) | `agent_loop.rs` | Có unit test. Chưa kiểm toán E2E với API. |
+| Tiếp nhận sự kiện `off` / `observe` / `auto`, chống trùng, gom lô | `gateway.rs`, `dsh_store.rs` | E2E: `observe`/`off` PASS. Gom lô chưa nối vào daemon. |
+| Bể worker `N+1` (1 slot ưu tiên cho người), tự đẩy lệnh > 5 s xuống nền | `dsh_worker_pool.rs` | E2E PASS (lệnh nền, dừng ticket, khôi phục sau `kill -9`). |
+| Worktree cô lập + biên nhận bước | `foundry_locks.rs` | E2E PASS. |
+| Vòng lặp công cụ nhiều lượt (đọc / vá / chạy / kiểm) | `agent_loop.rs` | E2E PASS với API (Qwen4 Q4): 4 việc sửa code thật đều xong. |
 | Gác phiên: đọc-trước-ghi, vá khớp duy nhất | `session_guard.rs` | Có unit test. |
 | Kho công cụ ngủ đông (FTS5) | `deferred_tools.rs` | Có unit test. |
-| Bộ nhớ bền SQLite WAL + FTS5, chưng cất bài học | `dsh_store.rs`, `dsh_distiller.rs` | Có unit test. Chưa kiểm khôi phục sau restart. |
-| Tường lửa `PASSIVE_DATA`, cổng xác thực HTTP | `security.rs` | Có unit test. |
-| Giác quan OS / web không cần API | `body_organs/`, `web_organ.rs`, `setup_probe.rs` | Có unit test. |
-| Mục tiêu → Kế hoạch → Nhiệm vụ, giao cho agent | `opc_goals.rs`, `desktop/` | Mới. Có lỗi đã biết (giao lặp tạo ticket trùng). |
-| Telegram, swarm, radar, bộ biên dịch VMC, boardroom | các module cùng tên | Có code; boardroom và swarm gọi được từ Telegram. Chưa kiểm toán. |
-| Phòng tập kiểm chứng | `arenas/sandbox_truth/` | Có. |
+| Bộ nhớ bền SQLite WAL + FTS5, chưng cất bài học | `dsh_store.rs`, `dsh_distiller.rs` | E2E PASS: khôi phục sau restart, tìm FTS5; chưng cất đã sửa (Gate 2 kiểm trên bản gốc). |
+| Tường lửa `PASSIVE_DATA`, cổng xác thực HTTP | `security.rs` | Cổng xác thực: E2E PASS. `PASSIVE_DATA`: unit test. |
+| Giác quan OS / web không cần API | `body_organs/`, `web_organ.rs`, `setup_probe.rs` | Healthboard E2E PASS. Web: unit test (chặn loopback nên không kiểm ở đây). |
+| Mục tiêu → Kế hoạch → Nhiệm vụ, giao cho agent | `opc_goals.rs`, `desktop/` | E2E PASS sau khi sửa lỗi giao song song tạo ticket trùng. |
+| Telegram, swarm, radar, bộ biên dịch VMC, boardroom | các module cùng tên | VMC PASS; radar PARTIAL. Telegram, swarm, boardroom chưa kiểm được live. |
+| Phòng tập kiểm chứng | `arenas/sandbox_truth/` | Không có trong repo. |
 
 Số liệu gán cứng chưa đo được đăng ký và gắn nhãn tại `src/fabricated_stats.rs`. Không trích dẫn các số đó như kết quả.
 
@@ -132,7 +132,7 @@ Các phần dưới đây từng có trong bộ tài liệu cũ và **không cò
 
 ## 6. Kiểm toán thân thể
 
-Đang chuẩn bị: kiểm toán đầu-cuối toàn bộ năng lực ở mục 3 bằng API ngoài, với mục tiêu và nhiệm vụ thật. Báo cáo sẽ ghi PASS / FAIL / PARTIAL cho từng năng lực kèm bằng chứng. Mục 3 sẽ được cập nhật theo kết quả.
+Đã chạy 14/12/2026 bằng API ngoài (Qwen4 Q4 qua Cautreo) với nhiệm vụ thật: xem `docs/01_E2E_AUDIT_2026-12-14.md`. 14 PASS, 4 FAIL đã sửa, 3 PARTIAL; một số năng lực chưa kiểm được ở môi trường này (Telegram, não Vivy, web thật).
 
 ## 7. Cổng chất lượng
 
