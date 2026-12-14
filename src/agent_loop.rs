@@ -104,6 +104,9 @@ pub struct SuperAgentLoopConfig {
     /// Tools the ticket's task contract allows. `None`: no contract, the role surface applies.
     /// `Some`: the model sees only role tools in this list, and any other call is refused.
     pub allowed_tools: Option<Vec<String>>,
+    /// The run's output is a verdict (a team checker): a final reply without a terminal
+    /// `report_worker_state` is not an answer, so the model is asked for one.
+    pub require_report: bool,
 }
 
 impl Default for SuperAgentLoopConfig {
@@ -144,6 +147,7 @@ impl Default for SuperAgentLoopConfig {
             memory_reader: crate::memory_gate::MemoryReader::default(),
             rate_provider_id: None,
             allowed_tools: None,
+            require_report: false,
         }
     }
 }
@@ -4182,7 +4186,9 @@ pub fn run_autonomous_agent_loop(
         // writing `<tool_call>` with the wrong fields). Say so and let it go on, twice at most.
         let cut = choice.finish_reason.as_deref() == Some("length");
         let unread_call = content_str.contains("<tool_call>") || content_str.contains("\"tool_use_id\"");
-        if tool_calls.is_empty() && (cut || unread_call) && length_cutoffs < 2 && round < max_rounds {
+        // Reaching here, the run holds no terminal report yet (one ends the loop at once).
+        let no_verdict = cfg.require_report;
+        if tool_calls.is_empty() && (cut || unread_call || no_verdict) && length_cutoffs < 2 && round < max_rounds {
             length_cutoffs += 1;
             messages.push(OpenAiWireMessage {
                 role: "assistant".to_string(),
@@ -4197,9 +4203,13 @@ pub fn run_autonomous_agent_loop(
                     "Your reply was cut off at the token limit, so any tool call in it was lost. Call the \
                      tool again with shorter arguments: for a long file, write a shorter version first."
                         .to_string()
-                } else {
+                } else if unread_call {
                     "Your reply has a tool call that could not be read, so it did not run. Call the tool \
                      again with its exact name and arguments, or reply without a tool call if you are done."
+                        .to_string()
+                } else {
+                    "You stopped without a verdict. Call report_worker_state now, with exactly \
+                     {\"state\": \"failed\", \"summary\": \"<the faults>\"} or {\"state\": \"ready\", \"summary\": \"<what you checked>\"}."
                         .to_string()
                 }),
                 tool_calls: None,

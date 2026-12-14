@@ -1001,15 +1001,14 @@ pub fn settle_unfinished_run(
     outcome
 }
 
-/// A run whose only output is a verdict (a team checker) that stopped before giving one is
-/// dropped: nothing it left proves the work good or bad, and the gate must not pass it.
+/// A run whose only output is a verdict (a team checker) that ended without giving one (out of
+/// steps, or a final reply with no report) is dropped: nothing it left proves the work good or
+/// bad, and the gate must not pass it.
 pub fn settle_verdict_run(
     mut outcome: crate::agent_loop::AutonomousLoopOutcome,
     verdict_only: bool,
 ) -> crate::agent_loop::AutonomousLoopOutcome {
-    let Some(reason) = outcome.stop_reason.clone() else {
-        return outcome;
-    };
+    let reason = outcome.stop_reason.clone().unwrap_or_else(|| "no_report".to_string());
     let gave_verdict = outcome
         .worker_report
         .as_ref()
@@ -2838,8 +2837,15 @@ impl DshAsyncWorkerPool {
         };
         let sys_prompt = crate::brain_router::personalize(&sys_prompt);
         let loop_defaults = SuperAgentLoopConfig::default();
+        // A team checker cannot change files, so the Audit Gate only re-proves the maker's work:
+        // the checker's own verdict is its whole output, and silence is not a pass.
+        let verdict_only = ticket.mandate.scope == crate::agent_team::AGENT_SCOPE
+            && contract.as_ref().is_some_and(|c| {
+                !c.contract().allowed_tools.iter().any(|t| crate::agent_team::is_write_tool(t))
+            });
 
         let cfg = SuperAgentLoopConfig {
+            require_report: verdict_only,
             workspace_root: self.workspace_root.clone(),
             worktrees_root: self.worktrees_root.clone(),
             wal_journal_path: self.wal_journal_path.clone(),
@@ -2883,12 +2889,6 @@ impl DshAsyncWorkerPool {
             &cfg,
         );
         let outcome = settle_unfinished_run(outcome, contract.is_some());
-        // A team checker cannot change files, so the Audit Gate only re-proves the maker's work;
-        // a checker that ran out of steps has given no verdict.
-        let verdict_only = ticket.mandate.scope == crate::agent_team::AGENT_SCOPE
-            && contract.as_ref().is_some_and(|c| {
-                !c.contract().allowed_tools.iter().any(|t| crate::agent_team::is_write_tool(t))
-            });
         let outcome = settle_verdict_run(outcome, verdict_only);
 
         // Clean up any leftover background shell processes owned by this worker assignment (DSH `stopBackground` / `killJobs`)
@@ -4308,7 +4308,11 @@ mod tests {
         let (tmp, db_path, pool) = contract_test_pool("agents_pass");
         git_workspace(&tmp);
         let job_id = crate::agent_team::start_job(&pool, "Ghi chú", "Write note.txt", "git hash-object note.txt").unwrap();
-        let (url, server) = mock_model(3, |i, _| if i == 0 { write_call("note.txt") } else { DONE.to_string() });
+        let (url, server) = mock_model(3, |i, _| match i {
+            0 => write_call("note.txt"),
+            1 => DONE.to_string(),
+            _ => report_call("ready", "ổn"),
+        });
         let creds = mock_creds(url);
         assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
         assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "passed");
@@ -4391,6 +4395,25 @@ mod tests {
         let files = Command::new("git").arg("-C").arg(&tmp).args(["ls-tree", "--name-only", &br]).output().unwrap();
         let files = String::from_utf8_lossy(&files.stdout);
         assert!(files.contains("planted.txt") && files.contains("note.txt"), "the fix sits on top of the planted branch: {files}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A checker that ends with plain text is asked for its verdict; if it still gives none, the
+    /// job stops instead of the gate passing the maker's work on the checker's silence.
+    #[test]
+    fn test_agent_team_silent_checker_is_asked_once_more_then_gives_no_verdict() {
+        let (tmp, db_path, pool) = contract_test_pool("agents_silent");
+        git_workspace(&tmp);
+        let job_id = crate::agent_team::start_job(&pool, "Ghi chú", "Write note.txt", "git hash-object note.txt").unwrap();
+        let (url, server) = mock_model(5, |i, _| match i {
+            0 => write_call("note.txt"),
+            _ => DONE.to_string(),
+        });
+        let creds = mock_creds(url);
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "no_verdict:checker");
+        let bodies = server.join().unwrap();
+        assert!(bodies[3].contains("without a verdict") && bodies[4].contains("without a verdict"), "asked twice");
         let _ = fs::remove_dir_all(&tmp);
     }
 
