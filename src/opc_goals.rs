@@ -187,6 +187,39 @@ pub fn decide_assign(
     }
 }
 
+/// Ket qua cua [`assign_once`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignOutcome {
+    /// Nhiem vu da co ticket con mo (khong tao moi).
+    AlreadyAssigned(String),
+    /// Ticket moi vua tao va da gan vao nhiem vu.
+    Created(String),
+}
+
+/// Khoa chung cho moi lan giao: quyet dinh, tao ticket va gan id phai la mot buoc,
+/// neu khong N yeu cau cung luc deu thay "chua co ticket" va tao N ticket.
+static ASSIGN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Giao nhiem vu cho agent dung mot lan: [`decide_assign`], `create()` (tao ticket, tra id),
+/// roi [`link_ticket`], tat ca duoi mot khoa. Gan that bai thi tra loi kem id ticket da tao.
+pub fn assign_once(
+    conn: &Connection,
+    task_id: i64,
+    ticket_open: impl Fn(&str) -> Result<bool, String>,
+    create: impl FnOnce() -> Result<String, String>,
+) -> Result<AssignOutcome, String> {
+    let _guard = ASSIGN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match decide_assign(conn, task_id, ticket_open)? {
+        AssignDecision::AlreadyAssigned(tid) => Ok(AssignOutcome::AlreadyAssigned(tid)),
+        AssignDecision::CreateNew => {
+            let tid = create()?;
+            link_ticket(conn, task_id, &tid)
+                .map_err(|e| format!("ticket {tid} da tao nhung chua gan duoc: {e}"))?;
+            Ok(AssignOutcome::Created(tid))
+        }
+    }
+}
+
 /// Trang thai nhiem vu khi ticket da dong voi `outcome`: bi bo (`dropped`, gom ca loi vinh vien
 /// cua worker) thi ve `todo` de giao lai; con lai la `done`.
 pub fn task_status_for_ticket_end(outcome: &str) -> &'static str {
@@ -334,6 +367,39 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         init(&c).unwrap();
         c
+    }
+
+    #[test]
+    fn parallel_assigns_create_one_ticket() {
+        let dir = std::env::temp_dir().join(format!("opc_assign_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("opc.sqlite3");
+        let c = open(&db).unwrap();
+        let g = add_goal(&c, "g", None).unwrap();
+        let p = add_plan(&c, g, "p").unwrap();
+        let t = add_task(&c, p, "t", None).unwrap();
+        drop(c);
+        let created = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let db = db.clone();
+                let created = created.clone();
+                std::thread::spawn(move || {
+                    let c = open(&db).unwrap();
+                    assign_once(&c, t, |_| Ok(true), || {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        created.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(format!("TKT_{i}"))
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        let outs: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(outs.iter().filter(|o| matches!(o, AssignOutcome::Created(_))).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -53,7 +53,7 @@ fn print_cli_help() {
             "  GET  /                               Sovereign Web Dashboard (1-Touch Auth Gate)\n",
             "  POST /v1/chat/completions            OpenAI-compatible Gateway (Vivy-1-180B default + optional Vault)\n",
             "  POST /api/v1/chat                    Unified CEO Chat (Vivy-1-180B Native Sovereign)\n",
-            "  GET  /api/v1/dsh/health              Live Host Healthboard & DSH Worker Pool status\n",
+            "  GET  /api/v1/dsh/workers             DSH Worker Pool status (GET /api/v1/healthboard: host health)\n",
             "  GET  /api/v1/dsh/tickets             Isolated Worktree Tickets & 2-Way Human Resume\n",
             "  GET  /api/v1/schedules               Scheduled jobs (POST to add, POST /cancel to remove)\n",
             "  GET  /api/v1/dsh/report?ticket=ID    Three-layer ticket report (POST /api/v1/dsh/feedback to score)\n",
@@ -887,7 +887,7 @@ fn run_vps_sovereign_daemon(
     let governor = BudgetAndQuotaGovernor::new(50_000_000, 2_000_000, 10_000);
     let genesis_charter = CompanyGenesisCharter::default_91s_ecosystem_charter();
     let mut vps = PerpetualVpsOrganism::new_with_genesis(
-        "ngoc-chau-production (34.132.242.162)",
+        "local",
         genesis_charter,
         governor,
         vec![],
@@ -1397,12 +1397,7 @@ fn run_vps_sovereign_daemon(
                 vivy_opc_core::ticket_report::handle_ticket_control_http(first_line, &body_str, &conn_pool)
             {
                 let http_resp = format!(
-                    "{}
-Content-Type: application/json; charset=utf-8
-Content-Length: {}
-Connection: close
-
-{}",
+                    "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     status_line,
                     json_body.len(),
                     json_body
@@ -1436,12 +1431,7 @@ Connection: close
                 &conn_pool.sqlite_path,
             ) {
                 let http_resp = format!(
-                    "{}
-Content-Type: application/json; charset=utf-8
-Content-Length: {}
-Connection: close
-
-{}",
+                    "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     status_line,
                     json_body.len(),
                     json_body
@@ -1560,12 +1550,7 @@ Connection: close
                 if let Some((mode, reply)) = http_intake_gate(&conn_state, "http_chat", &msg) {
                     let json_body = intake_refusal_json(mode, &reply);
                     let http_resp = format!(
-                        "HTTP/1.1 200 OK
-Content-Type: application/json; charset=utf-8
-Content-Length: {}
-Connection: close
-
-{}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         json_body.len(),
                         json_body
                     );
@@ -1749,6 +1734,9 @@ Connection: close
                 return;
             }
 
+            // Duong nao khong khop nhanh nao roi vao ban tom tat chung; chi GET /api/v1/status
+            // (dashboard) duoc tra ban do, duong la tra 404 de client biet minh goi sai.
+            let mut fell_through = false;
             let json_body = if let Ok(mut guard) = conn_state.lock() {
                 let (ref mut mem_inner, ref mut vps_inner, ref mut vault_inner) = *guard;
                 if first_line.starts_with("GET /api/v1/dsh/overview") {
@@ -1965,6 +1953,7 @@ Connection: close
                     )
                 }
             } else {
+                fell_through = true;
                 let next_phase = vps_inner.select_next_autonomous_phase().0.code();
                 let top_prof = mem_inner
                     .deref_best_profile(DivisionId::CoreEngineeringAndSystems)
@@ -2035,8 +2024,19 @@ Connection: close
             "{\"status\":\"busy\"}".to_string()
         };
 
+        let is_status_route = first_line.starts_with("GET /api/v1/status ")
+            || first_line.starts_with("GET /api/v1/status?");
+        let (status_line, json_body) = if fell_through && !is_status_route {
+            let path = first_line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+            (
+                "HTTP/1.1 404 Not Found",
+                serde_json::json!({"status":"not_found","error":format!("không có đường {path}")}).to_string(),
+            )
+        } else {
+            ("HTTP/1.1 200 OK", json_body)
+        };
         let http_resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "{status_line}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             json_body.len(),
             json_body
         );
@@ -2086,27 +2086,26 @@ fn opc_assign_task_to_agent(
         Ok(s) => s,
         Err(e) => return ("HTTP/1.1 500 Internal Server Error", serde_json::json!({"status":"error","error":e}).to_string()),
     };
-    let decision = opc_goals::decide_assign(&conn, task_id, |tid| {
-        Ok(store.get_ticket(tid)?.is_some_and(|t| t.is_open()))
-    });
-    match decision {
-        Ok(opc_goals::AssignDecision::AlreadyAssigned(tid)) => {
-            return (
-                "HTTP/1.1 409 Conflict",
-                serde_json::json!({"status":"already_assigned","task_id":task_id,"ticket_id":tid}).to_string(),
-            )
-        }
-        Ok(opc_goals::AssignDecision::CreateNew) => {}
-        Err(e) => return ("HTTP/1.1 500 Internal Server Error", serde_json::json!({"status":"error","error":e}).to_string()),
-    }
-    match pool.enqueue_background_ticket(&title, &title, "workspace_autonomous", "owner", brain) {
-        Ok(tkt) => match opc_goals::link_ticket(&conn, task_id, &tkt.id) {
-            Ok(()) => {
-                pool.notify_dispatcher();
-                ("HTTP/1.1 200 OK", serde_json::json!({"status":"queued","task_id":task_id,"ticket_id":tkt.id,"brain":brain.code()}).to_string())
-            }
-            Err(e) => ("HTTP/1.1 500 Internal Server Error", serde_json::json!({"status":"error","error":e}).to_string()),
+    // Giao lap hoac giao cung luc: task da co ticket con mo thi tra 409 kem id cu.
+    // assign_once giu khoa qua ca buoc tao va gan, nen N yeu cau cung luc chi tao 1 ticket.
+    let outcome = opc_goals::assign_once(
+        &conn,
+        task_id,
+        |tid| Ok(store.get_ticket(tid)?.is_some_and(|t| t.is_open())),
+        || {
+            pool.enqueue_background_ticket(&title, &title, "workspace_autonomous", "owner", brain)
+                .map(|t| t.id)
         },
+    );
+    match outcome {
+        Ok(opc_goals::AssignOutcome::AlreadyAssigned(tid)) => (
+            "HTTP/1.1 409 Conflict",
+            serde_json::json!({"status":"already_assigned","task_id":task_id,"ticket_id":tid}).to_string(),
+        ),
+        Ok(opc_goals::AssignOutcome::Created(tid)) => {
+            pool.notify_dispatcher();
+            ("HTTP/1.1 200 OK", serde_json::json!({"status":"queued","task_id":task_id,"ticket_id":tid,"brain":brain.code()}).to_string())
+        }
         Err(e) => ("HTTP/1.1 500 Internal Server Error", serde_json::json!({"status":"error","error":e}).to_string()),
     }
 }
