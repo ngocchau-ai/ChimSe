@@ -4178,12 +4178,11 @@ pub fn run_autonomous_agent_loop(
         let tool_calls = choice.message.tool_calls.clone().unwrap_or_default();
 
         // A reply cut at the token limit is not an answer: the model was usually writing a file's
-        // body into the chat. Say so and let it go on with a tool, twice at most.
-        if tool_calls.is_empty()
-            && choice.finish_reason.as_deref() == Some("length")
-            && length_cutoffs < 2
-            && round < max_rounds
-        {
+        // body into the chat. Nor is a reply holding a tool call nobody could read (a local model
+        // writing `<tool_call>` with the wrong fields). Say so and let it go on, twice at most.
+        let cut = choice.finish_reason.as_deref() == Some("length");
+        let unread_call = content_str.contains("<tool_call>") || content_str.contains("\"tool_use_id\"");
+        if tool_calls.is_empty() && (cut || unread_call) && length_cutoffs < 2 && round < max_rounds {
             length_cutoffs += 1;
             messages.push(OpenAiWireMessage {
                 role: "assistant".to_string(),
@@ -4194,11 +4193,15 @@ pub fn run_autonomous_agent_loop(
             });
             messages.push(OpenAiWireMessage {
                 role: "user".to_string(),
-                content: Some(
+                content: Some(if cut {
                     "Your reply was cut off at the token limit, so any tool call in it was lost. Call the \
                      tool again with shorter arguments: for a long file, write a shorter version first."
-                        .to_string(),
-                ),
+                        .to_string()
+                } else {
+                    "Your reply has a tool call that could not be read, so it did not run. Call the tool \
+                     again with its exact name and arguments, or reply without a tool call if you are done."
+                        .to_string()
+                }),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
@@ -8639,6 +8642,64 @@ fn main() {
         assert_eq!(out.tool_traces[0].tool_name, "unlock_tools");
         assert!(out.tool_traces[0].ok);
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A reply holding a tool call that could not be read (wrong fields) is not the final answer.
+    #[test]
+    fn test_reply_with_an_unreadable_tool_call_gets_one_more_round() {
+        let tmp = std::env::temp_dir().join(format!("vivy_bad_call_{}", crate::dsh_store::now_epoch_ms()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LLM");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            for turn in 1..=2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let body = read_full_http_body(&mut stream);
+                let resp = if turn == 1 {
+                    json!({"id": "c1", "choices": [{"index": 0,
+                        "message": {"role": "assistant", "content": "Tôi sẽ kiểm tra.<tool_call>\n{\"cmd\": \"git diff\", \"tool_use_id\": \"x\"}\n</tool_call>"},
+                        "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 30}})
+                } else {
+                    assert!(body.contains("could not be read"), "round 2 carries the nudge");
+                    json!({"id": "c2", "choices": [{"index": 0,
+                        "message": {"role": "assistant", "content": "done"},
+                        "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 2}})
+                };
+                let rb = resp.to_string();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    rb.len(),
+                    rb
+                );
+                let _ = stream.write_all(http.as_bytes());
+            }
+        });
+        let cfg = SuperAgentLoopConfig {
+            workspace_root: tmp.clone(),
+            worktrees_root: tmp.join("wt"),
+            wal_journal_path: tmp.join("wal.log"),
+            ..Default::default()
+        };
+        let out = run_autonomous_agent_loop(
+            &format!("http://{}/v1/chat/completions", addr),
+            "sk-test",
+            "m",
+            vec![OpenAiWireMessage {
+                role: "user".to_string(),
+                content: Some("Check the change".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            }],
+            &cfg,
+        );
+        server.join().expect("join mock server");
+        assert_eq!(out.rounds_executed, 2);
+        assert_eq!(out.final_reply, "done");
         let _ = fs::remove_dir_all(&tmp);
     }
 
