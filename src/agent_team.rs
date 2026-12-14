@@ -37,6 +37,10 @@ pub const AGENT_SCOPE: &str = "agent_team";
 /// Tools that change files; a checker may have none of them.
 const WRITE_TOOLS: [&str; 2] = ["write_worktree_file", "patch_worktree_file"];
 
+pub fn is_write_tool(name: &str) -> bool {
+    WRITE_TOOLS.contains(&name)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentProfile {
@@ -54,6 +58,15 @@ pub struct AgentProfile {
     /// A checker reviews the last maker's commit and may send it back. It has no write tools.
     #[serde(default)]
     pub checker: bool,
+    /// Tool rounds this agent gets per step. `None`: the contract maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+}
+
+impl AgentProfile {
+    pub fn steps(&self) -> u32 {
+        self.max_steps.unwrap_or(crate::task_contract::MAX_CONTRACT_STEPS)
+    }
 }
 
 fn default_brain() -> String {
@@ -100,13 +113,13 @@ impl Team {
                     ]),
                     next: Some("checker".into()),
                     checker: false,
+                    max_steps: None,
                 },
                 AgentProfile {
                     id: "checker".into(),
-                    role: "Bạn là agent kiểm tra (checker), không phải người làm, và không sửa file. Xem thay đổi \
-                           bằng `git diff HEAD~1`, đọc code liên quan, chạy lệnh kiểm và thử thêm một hai trường hợp \
-                           người làm có thể bỏ sót. Thấy lỗi: gọi report_worker_state với state=failed, ghi rõ lỗi ở \
-                           summary. Ổn: báo xong."
+                    role: "Bạn là checker: không sửa file, chỉ kết luận. Làm đúng ba việc: (1) `git diff HEAD~1`; \
+                           (2) chạy lệnh kiểm; (3) thử một trường hợp mà Việc đòi nhưng lệnh kiểm chưa thử. Rồi gọi \
+                           report_worker_state: có lỗi thì state=failed và ghi lỗi ở summary, không thì state=ready."
                         .into(),
                     brain: "api".into(),
                     tools: tools(&[
@@ -118,6 +131,7 @@ impl Team {
                     ]),
                     next: None,
                     checker: true,
+                    max_steps: Some(8),
                 },
             ],
             max_returns: 1,
@@ -157,7 +171,14 @@ impl Team {
                     issues.push(format!("agent `{}`: unknown tool `{t}`", a.id));
                 }
             }
-            if a.checker && a.tools.iter().any(|t| WRITE_TOOLS.contains(&t.as_str())) {
+            if a.max_steps.is_some_and(|n| n == 0 || n > crate::task_contract::MAX_CONTRACT_STEPS) {
+                issues.push(format!(
+                    "agent `{}`: max_steps must be 1..={}",
+                    a.id,
+                    crate::task_contract::MAX_CONTRACT_STEPS
+                ));
+            }
+            if a.checker && a.tools.iter().any(|t| is_write_tool(t)) {
                 issues.push(format!("checker `{}` may not have write tools", a.id));
             }
             if let Some(n) = &a.next {
@@ -275,7 +296,7 @@ fn contract_for(agent: &AgentProfile, task: &str, verify_cmd: &str, policy: &Bra
             verify_cmd: Some(verify_cmd.trim().to_string()),
         }],
         budget: TaskBudget {
-            max_steps: crate::task_contract::MAX_CONTRACT_STEPS,
+            max_steps: agent.steps(),
             max_tokens: policy.token_cap_per_task,
         },
     }
@@ -285,7 +306,13 @@ fn contract_for(agent: &AgentProfile, task: &str, verify_cmd: &str, policy: &Bra
 
 /// What an agent is told: its role, the job, the report it takes over, its own recent notes.
 pub fn agent_prompt(workspace_root: &Path, agent: &AgentProfile, task: &str, verify_cmd: &str, handoff: Option<(&str, &str)>) -> String {
-    let mut p = format!("{}\n\nViệc: {}\nLệnh kiểm: `{}`", agent.role.trim(), task.trim(), verify_cmd.trim());
+    let mut p = format!(
+        "{}\nBạn có tối đa {} lượt gọi công cụ.\n\nViệc: {}\nLệnh kiểm: `{}`",
+        agent.role.trim(),
+        agent.steps(),
+        task.trim(),
+        verify_cmd.trim()
+    );
     if let Some((from, report)) = handoff {
         p.push_str(&format!(
             "\n\nAgent `{from}` đã làm trước bạn; phần việc đó đã có sẵn trong worktree của bạn (commit cuối). Báo cáo của `{from}`:\n{}",
@@ -348,6 +375,65 @@ pub fn start_job(pool: &DshAsyncWorkerPool, title: &str, task: &str, verify_cmd:
         params![job_id, title, task, verify_cmd, first, ticket, now],
     )
     .map_err(|e| e.to_string())?;
+    Ok(job_id)
+}
+
+/// Start a job at `agent_id` on an existing branch, as if the agent before it had handed that
+/// branch over with `report`. A checker started this way can send the work back to that agent.
+pub fn start_job_at(
+    pool: &DshAsyncWorkerPool,
+    title: &str,
+    task: &str,
+    verify_cmd: &str,
+    agent_id: &str,
+    base_branch: &str,
+    report: &str,
+) -> Result<String, String> {
+    if title.trim().is_empty() || task.trim().is_empty() || verify_cmd.trim().is_empty() {
+        return Err("title, task and verify_cmd are required".into());
+    }
+    let team = Team::load(&pool.workspace_root);
+    let agent = team.agent(agent_id).ok_or_else(|| format!("no agent `{agent_id}`"))?;
+    let before: Option<String> = team
+        .agents
+        .iter()
+        .find(|a| a.next.as_deref() == Some(agent_id))
+        .map(|a| a.id.clone())
+        .or_else(|| (team.agents[0].id != agent_id).then(|| team.agents[0].id.clone()));
+    if agent.checker && before.is_none() {
+        return Err(format!("checker `{agent_id}` needs an agent before it to send work back to"));
+    }
+    let conn = open_db(pool)?;
+    let report = report.trim();
+    let ticket = open_step(
+        pool,
+        &team,
+        Step {
+            agent_id,
+            title,
+            task,
+            verify_cmd,
+            handoff: before.as_deref().map(|b| (b, report)),
+            base_branch: Some(base_branch),
+        },
+    )?;
+    let job_id = format!("job_{ticket}");
+    let now = crate::dsh_store::now_epoch_ms();
+    conn.execute(
+        "INSERT INTO dsh_agent_job (job_id, title, task, verify_cmd, status, agent_id, ticket_id, created_ms, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?7)",
+        params![job_id, title, task, verify_cmd, agent_id, ticket, now],
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(b) = before {
+        // Step 0: the branch came from outside the pool; it stands for `b`'s hand-over.
+        conn.execute(
+            "INSERT INTO dsh_agent_step (job_id, seq, agent_id, ticket_id, outcome, summary, branch, at_ms)
+             VALUES (?1, 0, ?2, '', 'external', ?3, ?4, ?5)",
+            params![job_id, b, report, base_branch, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(job_id)
 }
 
@@ -433,12 +519,17 @@ pub fn advance_jobs(pool: &DshAsyncWorkerPool) -> Result<Vec<JobEvent>, String> 
     let mut events = Vec::new();
     for job in jobs {
         let Some(mut t) = pool.inspect_ticket(&job.ticket_id)? else { continue };
+        let agent = team.agent(&job.agent_id).cloned();
+        let is_checker = agent.as_ref().is_some_and(|a| a.checker);
+        let idle_open = t.ended.is_none() && !t.has_pending_or_running_assignment();
+        let last_state = t.assignments.last().and_then(|a| a.report.as_ref()).map(|r| r.state);
         // A `failed` report leaves a ticket open for the owner; in a job the next move is ours.
-        let reported_failed = t.ended.is_none()
-            && !t.has_pending_or_running_assignment()
-            && t.assignments.last().and_then(|a| a.report.as_ref()).is_some_and(|r| r.state == DshReportState::Failed);
-        if reported_failed {
-            t = pool.stop_ticket(&t.id, &format!("agent `{}` reported failed", job.agent_id))?.0;
+        let reported_failed = idle_open && last_state == Some(DshReportState::Failed);
+        // A checker that asks instead of judging has given no verdict.
+        let checker_asked =
+            idle_open && is_checker && matches!(last_state, Some(DshReportState::Blocked | DshReportState::Waiting));
+        if reported_failed || checker_asked {
+            t = pool.stop_ticket(&t.id, &format!("agent `{}` ended without passing", job.agent_id))?.0;
         }
         let Some(end) = t.ended.as_ref() else { continue };
         let summary = t
@@ -449,8 +540,8 @@ pub fn advance_jobs(pool: &DshAsyncWorkerPool) -> Result<Vec<JobEvent>, String> 
             .unwrap_or_default();
         let passed = end.outcome == "completed";
         let now = crate::dsh_store::now_epoch_ms();
-        let agent = team.agent(&job.agent_id).cloned();
-        let is_checker = agent.as_ref().is_some_and(|a| a.checker);
+        // No verdict (out of steps, or a question): sending the work back would act on nothing.
+        let no_verdict = is_checker && (checker_asked || end.outcome == "dropped");
 
         // A maker that passed hands over a commit; a checker's tree already is the maker's commit.
         let branch = match (t.worktree_dir.as_deref(), passed && !is_checker) {
@@ -491,6 +582,7 @@ pub fn advance_jobs(pool: &DshAsyncWorkerPool) -> Result<Vec<JobEvent>, String> 
                 (format!("handed_to:{n}"), Some(next))
             }
             (true, _, None) => ("passed".into(), None),
+            (false, true, _) if no_verdict => (format!("no_verdict:{}", job.agent_id), None),
             (false, true, _) if job.returns < team.max_returns && last_maker.is_some() => {
                 let (maker, br) = last_maker.clone().unwrap_or_default();
                 let findings = format!("Chưa đạt, sửa lại theo nhận xét này:\n{summary}");

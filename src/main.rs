@@ -57,7 +57,7 @@ fn print_cli_help() {
             "  GET  /api/v1/dsh/tickets             Isolated Worktree Tickets & 2-Way Human Resume\n",
             "  GET  /api/v1/schedules               Scheduled jobs (POST to add, POST /cancel to remove)\n",
             "  GET  /api/v1/dsh/report?ticket=ID    Three-layer ticket report (POST /api/v1/dsh/feedback to score)\n",
-            "  GET  /api/v1/dsh/agents              Agent team and jobs (POST title, task, verify_cmd to start)\n",
+            "  GET  /api/v1/dsh/agents              Agent team and jobs (POST title, task, verify_cmd; start_at, base_branch, report to start mid-chain)\n",
             "  GET  /api/v1/boardroom/scoreboard    CEO/CTO/CFO EPS Merit Scoreboard & RAM Zone\n",
             "  POST /api/v1/boardroom/workflow      Plan CEO -> CTO x CFO sequential role cascade\n",
             "  POST /api/v1/providers/update        Optional external API key setup (ApiProviderVault)\n\n",
@@ -1240,7 +1240,13 @@ fn run_vps_sovereign_daemon(
                     if let Some((mode, reply)) = refusal {
                         ("HTTP/1.1 200 OK", intake_refusal_json(mode, &reply))
                     } else {
-                        match vivy_opc_core::agent_team::start_job(&conn_pool, &title, &task, &verify) {
+                        let (start_at, base) = (field("start_at"), field("base_branch"));
+                        let started = if start_at.is_empty() {
+                            vivy_opc_core::agent_team::start_job(&conn_pool, &title, &task, &verify)
+                        } else {
+                            vivy_opc_core::agent_team::start_job_at(&conn_pool, &title, &task, &verify, &start_at, &base, &field("report"))
+                        };
+                        match started {
                             Ok(job_id) => ("HTTP/1.1 200 OK", serde_json::json!({"status": "ok", "job_id": job_id}).to_string()),
                             Err(e) => ("HTTP/1.1 400 Bad Request", serde_json::json!({"status": "error", "error": e}).to_string()),
                         }

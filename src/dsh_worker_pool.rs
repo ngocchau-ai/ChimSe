@@ -1001,6 +1001,31 @@ pub fn settle_unfinished_run(
     outcome
 }
 
+/// A run whose only output is a verdict (a team checker) that stopped before giving one is
+/// dropped: nothing it left proves the work good or bad, and the gate must not pass it.
+pub fn settle_verdict_run(
+    mut outcome: crate::agent_loop::AutonomousLoopOutcome,
+    verdict_only: bool,
+) -> crate::agent_loop::AutonomousLoopOutcome {
+    let Some(reason) = outcome.stop_reason.clone() else {
+        return outcome;
+    };
+    let gave_verdict = outcome
+        .worker_report
+        .as_ref()
+        .is_some_and(|r| r.state != DshReportState::Progress);
+    if !verdict_only || gave_verdict || outcome.upstream_error.is_some() {
+        return outcome;
+    }
+    let left: String = outcome.final_reply.trim().chars().take(600).collect();
+    outcome.worker_report = Some(crate::agent_loop::WorkerReportedState {
+        state: DshReportState::Dropped,
+        summary: format!("Dừng trước khi kết luận ({reason}). {left}").trim().to_string(),
+        human_question: None,
+    });
+    outcome
+}
+
 /// Port of DSH `transient(error)` (`src/executor/dsh.ts` lines 44-55):
 /// Identifies passing network or LLM provider failures (HTTP 408, 429, 500..=504, connection reset/refused/timeout).
 pub fn is_transient_upstream_error(err_text: &str) -> bool {
@@ -1542,6 +1567,14 @@ impl DshAsyncWorkerPool {
 
     /// Make the worktree for `slug` from `base` (a branch or commit of the workspace repo).
     fn add_worktree_from(&self, slug: &str, base: &str) -> Result<(), String> {
+        // The base reaches git as an argument: only a plain local branch name, never an option.
+        let plain = !base.is_empty()
+            && !base.starts_with('-')
+            && !base.contains("..")
+            && base.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+        if !plain {
+            return Err(format!("base branch `{base}` is not a plain branch name"));
+        }
         let (path, branch) = crate::agent_loop::worktree_location(&self.worktrees_root, slug);
         fs::create_dir_all(&self.worktrees_root).map_err(|e| e.to_string())?;
         let out = std::process::Command::new("git")
@@ -2850,6 +2883,13 @@ impl DshAsyncWorkerPool {
             &cfg,
         );
         let outcome = settle_unfinished_run(outcome, contract.is_some());
+        // A team checker cannot change files, so the Audit Gate only re-proves the maker's work;
+        // a checker that ran out of steps has given no verdict.
+        let verdict_only = ticket.mandate.scope == crate::agent_team::AGENT_SCOPE
+            && contract.as_ref().is_some_and(|c| {
+                !c.contract().allowed_tools.iter().any(|t| crate::agent_team::is_write_tool(t))
+            });
+        let outcome = settle_verdict_run(outcome, verdict_only);
 
         // Clean up any leftover background shell processes owned by this worker assignment (DSH `stopBackground` / `killJobs`)
         let _ = self
@@ -4308,6 +4348,74 @@ mod tests {
         let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
         assert_eq!((j.status.as_str(), j.returns, j.result_branch), ("failed", 1, None));
         assert_eq!(crate::agent_team::advance_jobs(&pool).unwrap(), Vec::new(), "a stopped job stays stopped");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn read_call(path: &str) -> String {
+        format!(
+            r#"{{"id":"q","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c","type":"function","function":{{"name":"read_workspace_file","arguments":"{{\"rel_path\":\"{path}\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":40,"completion_tokens":5}}}}"#
+        )
+    }
+
+    /// A job started at the checker on a branch made outside the pool: the checker's findings
+    /// go back to the agent before it, which works on top of that branch, then the checker passes it.
+    #[test]
+    fn test_agent_team_checker_started_on_a_branch_sends_work_back_to_the_agent_before_it() {
+        let (tmp, db_path, pool) = contract_test_pool("agents_start_at");
+        git_workspace(&tmp);
+        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&tmp).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["checkout", "-qb", "planted"]);
+        fs::write(tmp.join("planted.txt"), "half done\n").unwrap();
+        git(&["add", "planted.txt"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "planted"]);
+        git(&["checkout", "-q", "-"]);
+        assert!(crate::agent_team::start_job_at(&pool, "Ghi chú", "Write note.txt", "git hash-object planted.txt", "checker", "--upload-pack=x", "").is_err());
+        let job_id = crate::agent_team::start_job_at(&pool, "Ghi chú", "Write note.txt", "git hash-object planted.txt", "checker", "planted", "MARKERHANDOVER").unwrap();
+        let (url, server) = mock_model(4, |i, _| match i {
+            0 => report_call("failed", "MARKERFINDING thiếu note.txt"),
+            1 => write_call("note.txt"),
+            2 => DONE.to_string(),
+            _ => report_call("ready", "ổn"),
+        });
+        let creds = mock_creds(url);
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "returned_to:coder");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "passed");
+        let bodies = server.join().unwrap();
+        assert!(bodies[0].contains("MARKERHANDOVER"), "the checker reads the hand-over report");
+        assert!(bodies[1].contains("MARKERFINDING"), "the coder gets the checker's findings");
+        let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
+        assert_eq!((j.status.as_str(), j.returns), ("passed", 1));
+        let br = j.result_branch.expect("a pass delivers the coder's branch");
+        let files = Command::new("git").arg("-C").arg(&tmp).args(["ls-tree", "--name-only", &br]).output().unwrap();
+        let files = String::from_utf8_lossy(&files.stdout);
+        assert!(files.contains("planted.txt") && files.contains("note.txt"), "the fix sits on top of the planted branch: {files}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A checker that runs out of steps has given no verdict: the gate must not pass it, and
+    /// the job stops instead of sending the work back on nothing.
+    #[test]
+    fn test_agent_team_checker_out_of_steps_gives_no_verdict() {
+        let (tmp, db_path, pool) = contract_test_pool("agents_no_verdict");
+        git_workspace(&tmp);
+        let mut team = crate::agent_team::Team::seed();
+        team.agents[1].max_steps = Some(1);
+        fs::create_dir_all(tmp.join("config")).unwrap();
+        fs::write(tmp.join(crate::agent_team::TEAM_REL_PATH), serde_json::to_string(&team).unwrap()).unwrap();
+        let job_id = crate::agent_team::start_job(&pool, "Ghi chú", "Write note.txt", "git hash-object note.txt").unwrap();
+        let (url, server) = mock_model(4, |i, _| match i {
+            0 => write_call("note.txt"),
+            2 => read_call("note.txt"),
+            _ => DONE.to_string(),
+        });
+        let creds = mock_creds(url);
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "no_verdict:checker");
+        let bodies = server.join().unwrap();
+        assert!(bodies[2].contains("tối đa 1 lượt"), "the checker is told its step cap");
+        let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
+        assert_eq!((j.status.as_str(), j.returns, j.result_branch), ("failed", 0, None));
         let _ = fs::remove_dir_all(&tmp);
     }
 
