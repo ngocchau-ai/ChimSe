@@ -57,6 +57,7 @@ fn print_cli_help() {
             "  GET  /api/v1/dsh/tickets             Isolated Worktree Tickets & 2-Way Human Resume\n",
             "  GET  /api/v1/schedules               Scheduled jobs (POST to add, POST /cancel to remove)\n",
             "  GET  /api/v1/dsh/report?ticket=ID    Three-layer ticket report (POST /api/v1/dsh/feedback to score)\n",
+            "  GET  /api/v1/dsh/agents              Agent team and jobs (POST title, task, verify_cmd to start)\n",
             "  GET  /api/v1/boardroom/scoreboard    CEO/CTO/CFO EPS Merit Scoreboard & RAM Zone\n",
             "  POST /api/v1/boardroom/workflow      Plan CEO -> CTO x CFO sequential role cascade\n",
             "  POST /api/v1/providers/update        Optional external API key setup (ApiProviderVault)\n\n",
@@ -1218,6 +1219,36 @@ fn run_vps_sovereign_daemon(
                 };
                 let http_resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_body.len(),
+                    json_body
+                );
+                let _ = stream.write_all(http_resp.as_bytes());
+                let _ = stream.flush();
+                return;
+            }
+
+            // Agent team: profiles, jobs and their steps (`GET`), start a job (`POST`).
+            if first_line.starts_with("GET /api/v1/dsh/agents") || first_line.starts_with("POST /api/v1/dsh/agents") {
+                let (status_line, json_body) = if first_line.starts_with("GET ") {
+                    ("HTTP/1.1 200 OK", vivy_opc_core::agent_team::render_json(&conn_pool))
+                } else {
+                    let parsed = serde_json::from_str::<serde_json::Value>(&body_str)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let field = |k: &str| parsed.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
+                    let (title, task, verify) = (field("title"), field("task"), field("verify_cmd"));
+                    let refusal = if task.is_empty() { None } else { http_intake_gate(&conn_state, "http_agent_job", &task) };
+                    if let Some((mode, reply)) = refusal {
+                        ("HTTP/1.1 200 OK", intake_refusal_json(mode, &reply))
+                    } else {
+                        match vivy_opc_core::agent_team::start_job(&conn_pool, &title, &task, &verify) {
+                            Ok(job_id) => ("HTTP/1.1 200 OK", serde_json::json!({"status": "ok", "job_id": job_id}).to_string()),
+                            Err(e) => ("HTTP/1.1 400 Bad Request", serde_json::json!({"status": "error", "error": e}).to_string()),
+                        }
+                    }
+                };
+                let http_resp = format!(
+                    "{}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status_line,
                     json_body.len(),
                     json_body
                 );

@@ -424,14 +424,22 @@ fn sync_toolchain_cargo_config(workspace_root: &Path, wt_path: &Path) {
     }
 }
 
+/// Where the worktree for `slug` lives and which branch it is on. A worktree made there in
+/// advance (for example from another worker's branch) is opened as is.
+pub fn worktree_location(worktrees_root: &Path, slug: &str) -> (PathBuf, String) {
+    let clean_slug = sanitize_slug(slug);
+    (
+        worktrees_root.join(format!("wt_{}", clean_slug)),
+        format!("vivy-agent/{}", clean_slug),
+    )
+}
+
 impl IsolatedWorktreeHandle {
     /// Provision or open an isolated `git worktree` under `worktrees_root/<slug>` without touching
     /// the parent workspace's index or uncommitted files.
     pub fn acquire_or_open(workspace_root: &Path, worktrees_root: &Path, slug: &str) -> io::Result<Self> {
-        let clean_slug = sanitize_slug(slug);
-        let branch_name = format!("vivy-agent/{}", clean_slug);
+        let (wt_path, branch_name) = worktree_location(worktrees_root, slug);
         fs::create_dir_all(worktrees_root)?;
-        let wt_path = worktrees_root.join(format!("wt_{}", clean_slug));
 
         if wt_path.exists() && wt_path.join(".git").exists() {
             sync_toolchain_cargo_config(workspace_root, &wt_path);

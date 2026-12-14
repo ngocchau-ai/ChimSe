@@ -1454,6 +1454,24 @@ impl DshAsyncWorkerPool {
         brain: crate::brain_router::TaskBrain,
         contract: Option<crate::task_contract::ValidatedContract>,
     ) -> Result<DshTicket, String> {
+        self.enqueue_ticket_on_branch(title, prompt, scope, actor_id, brain, contract, None)
+    }
+
+    /// Like [`Self::enqueue_background_ticket_with_contract`], but with `base_ref` the ticket's
+    /// worktree starts from that branch instead of the workspace HEAD. The agent layer uses it to
+    /// hand one agent's committed work to the next. The worktree exists before the ticket does,
+    /// so no worker can start on an empty one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_ticket_on_branch(
+        &self,
+        title: &str,
+        prompt: &str,
+        scope: &str,
+        actor_id: &str,
+        brain: crate::brain_router::TaskBrain,
+        contract: Option<crate::task_contract::ValidatedContract>,
+        base_ref: Option<&str>,
+    ) -> Result<DshTicket, String> {
         let now_ms = now_epoch_ms();
         // One counter for the whole process: two pools opening a ticket in the same
         // millisecond got the same id, hence the same `wt_<slug>` worktree.
@@ -1463,6 +1481,9 @@ impl DshAsyncWorkerPool {
         let seq = pid_base + PROCESS_TICKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let tkt_id = format!("TKT_BG_{}_{:04}", now_ms % 1_000_000, seq);
         let trig_id = format!("trig_{}", tkt_id);
+        if let Some(base) = base_ref {
+            self.add_worktree_from(&sanitize_worker_slug(&tkt_id), base)?;
+        }
         let thread_ref = DshThreadRef {
             source: "worker_thread".to_string(),
             id: tkt_id.clone(),
@@ -1517,6 +1538,29 @@ impl DshAsyncWorkerPool {
 
         self.notify_dispatcher();
         Ok(ticket)
+    }
+
+    /// Make the worktree for `slug` from `base` (a branch or commit of the workspace repo).
+    fn add_worktree_from(&self, slug: &str, base: &str) -> Result<(), String> {
+        let (path, branch) = crate::agent_loop::worktree_location(&self.worktrees_root, slug);
+        fs::create_dir_all(&self.worktrees_root).map_err(|e| e.to_string())?;
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.workspace_root)
+            .args(["worktree", "add", "-B", &branch])
+            .arg(&path)
+            .arg(base)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("git worktree add: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git worktree add from {base}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
     }
 
     /// List open and recent tickets from `DshDomainStore` (`list_tickets` action of `dsh_ticket_control`).
@@ -2845,11 +2889,16 @@ impl DshAsyncWorkerPool {
                 .worker_report
                 .as_ref()
                 .is_none_or(|r| matches!(r.state, DshReportState::Ready | DshReportState::Progress));
+        // An agent step starts on a worktree made from the previous agent's branch: that is the
+        // work under check even when this worker (a checker) only read and reported.
+        let handed_over_wt = (ticket.mandate.scope == crate::agent_team::AGENT_SCOPE)
+            .then(|| crate::agent_loop::worktree_location(&self.worktrees_root, &sanitize_worker_slug(&ticket.id)).0)
+            .filter(|p| p.join(".git").exists());
         let audit_failed = match contract.as_ref() {
             Some(c) if claims_done => {
                 let report = crate::audit_gate::run_audit_gate(&crate::audit_gate::AuditInput {
                     contract: c,
-                    worktree: outcome.worktree_path.as_deref().map(std::path::Path::new),
+                    worktree: outcome.worktree_path.as_deref().map(std::path::Path::new).or(handed_over_wt.as_deref()),
                     verified_receipts: outcome.verified_receipts.len(),
                     registry: &self.bg_shells,
                     owner_session: &worker_session_id,
@@ -3482,6 +3531,12 @@ impl DshAsyncWorkerPool {
                     eprintln!("[scheduler] {e}");
                 }
                 let _ = pool.pump_due_launches_once(creds_opt, Some(Arc::clone(&shared_state)));
+                // Agent team: a finished step hands the job to the next agent.
+                if tick_count.is_multiple_of(2) {
+                    if let Err(e) = crate::agent_team::advance_jobs(&pool) {
+                        eprintln!("[agents] {e}");
+                    }
+                }
                 // Step 9: deliver queued messages (immediate now, digests when due).
                 if let Err(e) = pool.dispatch_outbox_once(Some(&shared_state), live_network) {
                     eprintln!("[outbox] {e}");
@@ -4172,9 +4227,88 @@ mod tests {
             if cond(&t) && pool.slots.used_count() == 0 {
                 return t;
             }
-            assert!(w.elapsed() < Duration::from_secs(60), "timed out on {id}");
+            assert!(w.elapsed() < Duration::from_secs(60), "timed out on {id}: {:#?} wt={:?}", t.assignments.iter().map(|a| (a.state, a.report.clone(), a.ended_reason.clone())).collect::<Vec<_>>(), t.worktree_dir);
             thread::sleep(Duration::from_millis(40));
         }
+    }
+
+    /// A workspace with one commit, so agent worktrees can start from branches.
+    fn git_workspace(dir: &std::path::Path) {
+        let git = |args: &[&str]| {
+            let ok = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.join("README.md"), "repo\n").unwrap();
+        fs::write(dir.join(".gitignore"), "*.sqlite3*\n*.wal\nworktrees/\nmemory/\nconfig/\n").unwrap();
+        git(&["add", "README.md", ".gitignore"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+    }
+
+    fn report_call(state: &str, summary: &str) -> String {
+        format!(
+            r#"{{"id":"r","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c","type":"function","function":{{"name":"report_worker_state","arguments":"{{\"state\":\"{state}\",\"summary\":\"{summary}\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":40,"completion_tokens":5}}}}"#
+        )
+    }
+
+    /// Runs the current step of an agent job to its end and moves the job on.
+    fn run_agent_step(pool: &Arc<DshAsyncWorkerPool>, db: &std::path::Path, job_id: &str, creds: &UpstreamProviderCredentials) -> String {
+        let j = crate::agent_team::job(pool, job_id).unwrap().unwrap();
+        assert_eq!(pool.pump_due_launches_once(Some(creds.clone()), None).unwrap(), 1);
+        wait_for(db, &j.ticket_id, pool, |t| t.ended.is_some() || !t.has_pending_or_running_assignment());
+        let ev = crate::agent_team::advance_jobs(pool).unwrap();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        ev[0].what.clone()
+    }
+
+    /// Coder → checker: the checker gets no write tool, starts from the coder's commit, and the
+    /// Audit Gate re-runs the job's check in the checker's own worktree.
+    #[test]
+    fn test_agent_team_hands_the_coders_commit_to_a_checker_without_write_tools() {
+        let (tmp, db_path, pool) = contract_test_pool("agents_pass");
+        git_workspace(&tmp);
+        let job_id = crate::agent_team::start_job(&pool, "Ghi chú", "Write note.txt", "git hash-object note.txt").unwrap();
+        let (url, server) = mock_model(3, |i, _| if i == 0 { write_call("note.txt") } else { DONE.to_string() });
+        let creds = mock_creds(url);
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "passed");
+        let bodies = server.join().unwrap();
+        assert!(bodies[0].contains("\"write_worktree_file\""), "the coder may write");
+        assert!(!bodies[2].contains("\"write_worktree_file\"") && !bodies[2].contains("\"patch_worktree_file\""), "the checker may not");
+        assert!(bodies[2].contains("Agent `coder` đã làm trước bạn"), "the checker gets the coder's report");
+        let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
+        assert_eq!(j.status, "passed");
+        let branch = j.result_branch.expect("the coder's branch is the result");
+        assert!(branch.starts_with("vivy-agent/"), "{branch}");
+        let show = Command::new("git").arg("-C").arg(&tmp).args(["show", &format!("{branch}:note.txt")]).output().unwrap();
+        assert!(show.status.success(), "note.txt is committed on the result branch");
+        assert!(crate::agent_team::recent_notes(&tmp, "checker", 5)[0].contains("Ghi chú · đạt"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// A checker that finds a fault sends the work back to the coder once, with its findings;
+    /// a second fault stops the job for the owner. No other loop.
+    #[test]
+    fn test_agent_team_checker_returns_work_once_then_the_job_stops() {
+        let (tmp, db_path, pool) = contract_test_pool("agents_return");
+        git_workspace(&tmp);
+        let job_id = crate::agent_team::start_job(&pool, "Ghi chú", "Write note.txt", "git hash-object note.txt").unwrap();
+        let (url, server) = mock_model(5, |i, _| match i {
+            0 => write_call("note.txt"),
+            2 | 4 => report_call("failed", "MARKERFINDING thiếu dòng cuối"),
+            _ => DONE.to_string(),
+        });
+        let creds = mock_creds(url);
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "returned_to:coder");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "handed_to:checker");
+        assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "failed");
+        let bodies = server.join().unwrap();
+        assert!(bodies[3].contains("MARKERFINDING"), "the coder's second turn carries the checker's findings");
+        let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
+        assert_eq!((j.status.as_str(), j.returns, j.result_branch), ("failed", 1, None));
+        assert_eq!(crate::agent_team::advance_jobs(&pool).unwrap(), Vec::new(), "a stopped job stays stopped");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     /// Cross-read: two tasks on the same API model. Task A's memory reaches A's prompt and

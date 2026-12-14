@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub mod agent_loop;
+pub mod agent_team;
 pub mod arena;
 pub mod audit_gate;
 pub mod boardroom_workflow;

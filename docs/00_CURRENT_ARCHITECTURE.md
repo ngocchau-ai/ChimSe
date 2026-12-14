@@ -110,6 +110,15 @@ Ràng buộc bắt buộc:
 - Nấc 5: soạn nhiệm vụ nháp như trước; lệnh kiểm nay chạy được cả trên Linux (`grep`) lẫn Windows (`findstr`).
 - Vẫn giữ công tắc, khoảng cách tối thiểu và số lần mỗi ngày (`enabled`, `min_interval_min`, `max_per_day`).
 
+### 4.3. Lớp nhiều agent
+
+Đã có trong code (`src/agent_team.rs`), là lớp mỏng trên worker pool, không thêm vòng lặp mới:
+- **Hồ sơ agent** (`config/agents.json`; thiếu hoặc sai thì dùng đội mẫu coder → checker): `id`, vai trò (một đoạn, vào prompt), não (`api` hoặc `vivy`), danh sách công cụ (hợp đồng chặn công cụ ngoài danh sách), `next` (agent nhận việc tiếp), `checker`. Vùng nhớ riêng `memory/agents/<id>.md`: mỗi việc một dòng, 5 dòng mới nhất vào prompt lần sau; agent không đọc ghi chú của agent khác.
+- **Agent không phải tiến trình.** Mỗi bước là một ticket thường, dùng chung endpoint model, Audit Gate, lease và cổng RAM. Agent đang chờ không tốn gì.
+- **Giao việc bằng git:** maker xong thì worktree được commit trên nhánh của nó; worktree của agent sau tạo từ nhánh đó, prompt có báo cáo của agent trước.
+- **Maker ≠ Checker:** checker không có công cụ ghi (đội có checker cầm công cụ ghi bị từ chối). Ticket của checker chỉ đạt khi Audit Gate chạy lại lệnh kiểm của việc trong worktree của checker, tức trên đúng commit của maker. Checker báo lỗi thì việc quay về maker kèm nhận xét, tối đa `max_returns` lần (mặc định 1); sau đó việc dừng chờ chủ sở hữu.
+- Việc và từng bước lưu ở `dsh_agent_job` / `dsh_agent_step`; daemon đẩy việc sang bước sau mỗi 2 nhịp. `GET /api/v1/dsh/agents` xem đội và việc; `POST /api/v1/dsh/agents` với `title`, `task`, `verify_cmd` mở việc (qua cổng nhận việc như ticket thường). Kết quả là nhánh của maker, không tự merge.
+
 ## 5. Đã loại bỏ khỏi mục tiêu
 
 Các phần dưới đây từng có trong bộ tài liệu cũ và **không còn là mục tiêu**. Code liên quan (nếu có) sẽ được gỡ sau khi kiểm toán xác định phần nào thực sự không dùng, kèm đánh giá ảnh hưởng và test.
