@@ -4339,6 +4339,21 @@ pub fn run_autonomous_agent_loop(
             });
         }
 
+        // A capped run should spend its last round on the answer, not on one more look.
+        if max_rounds > 1 && round + 1 == max_rounds {
+            messages.push(OpenAiWireMessage {
+                role: "user".to_string(),
+                content: Some(
+                    "One tool round left. Finish in it: give your result or verdict now \
+                     (with report_worker_state when you have that tool)."
+                        .to_string(),
+                ),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            });
+        }
+
         if round_did_mutate || round_error_sig.is_some() {
             if let Some(ref wt) = worktree {
                 if let StallVerdict::Stalled { reason, .. } = session_guard

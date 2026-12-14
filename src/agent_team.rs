@@ -117,9 +117,11 @@ impl Team {
                 },
                 AgentProfile {
                     id: "checker".into(),
-                    role: "Bạn là checker: không sửa file, chỉ kết luận. Làm đúng ba việc: (1) `git diff HEAD~1`; \
-                           (2) chạy lệnh kiểm; (3) thử một trường hợp mà Việc đòi nhưng lệnh kiểm chưa thử. Rồi gọi \
-                           report_worker_state: có lỗi thì state=failed và ghi lỗi ở summary, không thì state=ready."
+                    role: "Bạn là checker: không sửa file, chỉ kết luận. Thay đổi cần xét có ở cuối lời nhắn này. \
+                           Làm đúng hai việc: (1) chạy lệnh kiểm; (2) thử một trường hợp mà Việc đòi nhưng lệnh kiểm \
+                           chưa thử, bằng một lệnh ngắn (lệnh shell không được có `$`, `[`, `]`, `*`: bị chặn; viết \
+                           list() thay cho []). Rồi gọi report_worker_state: có lỗi thì state=failed và ghi lỗi ở \
+                           summary, không thì state=ready."
                         .into(),
                     brain: "api".into(),
                     tools: tools(&[
@@ -305,7 +307,14 @@ fn contract_for(agent: &AgentProfile, task: &str, verify_cmd: &str, policy: &Bra
 }
 
 /// What an agent is told: its role, the job, the report it takes over, its own recent notes.
-pub fn agent_prompt(workspace_root: &Path, agent: &AgentProfile, task: &str, verify_cmd: &str, handoff: Option<(&str, &str)>) -> String {
+pub fn agent_prompt(
+    workspace_root: &Path,
+    agent: &AgentProfile,
+    task: &str,
+    verify_cmd: &str,
+    handoff: Option<(&str, &str)>,
+    change: Option<&str>,
+) -> String {
     let mut p = format!(
         "{}\nBạn có tối đa {} lượt gọi công cụ.\n\nViệc: {}\nLệnh kiểm: `{}`",
         agent.role.trim(),
@@ -324,7 +333,47 @@ pub fn agent_prompt(workspace_root: &Path, agent: &AgentProfile, task: &str, ver
         p.push_str("\n\nGhi chú của bạn từ các việc trước (mới nhất cuối):\n");
         p.push_str(&notes.join("\n"));
     }
+    if let Some(d) = change {
+        p.push_str(&format!("\n\nThay đổi cần xét (commit cuối, `git diff`):\n```diff\n{}\n```", d.trim_end()));
+    }
     p
+}
+
+/// Largest diff put in a checker's prompt.
+const DIFF_IN_PROMPT: usize = 6_000;
+
+/// The last commit on `branch`, without the private memory area, for a checker's prompt. A
+/// checker's shell may not print history (the memory gate blocks `git diff <rev>`), so it gets
+/// the change up front and spends its steps on checking.
+fn last_change(workspace_root: &Path, branch: &str) -> Option<String> {
+    let plain = !branch.starts_with('-')
+        && !branch.contains("..")
+        && branch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+    if !plain {
+        return None;
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(workspace_root)
+        .args(["diff", "--no-color", &format!("{branch}~1"), branch, "--", ".", ":(exclude)memory"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let d = String::from_utf8_lossy(&out.stdout);
+    if d.trim().is_empty() {
+        return Some("(commit trống: không có thay đổi)".into());
+    }
+    if d.len() <= DIFF_IN_PROMPT {
+        return Some(d.into_owned());
+    }
+    let mut cut = DIFF_IN_PROMPT;
+    while !d.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(format!("{}\n… (cắt bớt, diff dài {} byte; đọc file để xem phần còn lại)", &d[..cut], d.len()))
 }
 
 struct Step<'a> {
@@ -341,7 +390,8 @@ fn open_step(pool: &DshAsyncWorkerPool, team: &Team, s: Step<'_>) -> Result<Stri
     let policy = BrainPolicy::load(&pool.workspace_root)?;
     let contract = contract_for(agent, s.task, s.verify_cmd, &policy)?;
     let brain = TaskBrain::parse(&agent.brain).unwrap_or(TaskBrain::Api);
-    let prompt = agent_prompt(&pool.workspace_root, agent, s.task, s.verify_cmd, s.handoff);
+    let change = if agent.checker { s.base_branch.and_then(|b| last_change(&pool.workspace_root, b)) } else { None };
+    let prompt = agent_prompt(&pool.workspace_root, agent, s.task, s.verify_cmd, s.handoff, change.as_deref());
     let t = pool.enqueue_ticket_on_branch(
         &format!("{} [{}]", s.title, agent.id),
         &prompt,
@@ -738,11 +788,12 @@ mod tests {
         }
         add_note(&ws, "checker", "của checker");
         let team = Team::seed();
-        let p = agent_prompt(&ws, &team.agents[0], "Sửa hàm mean", "python3 t.py", Some(("lead", "kế hoạch")));
+        let p = agent_prompt(&ws, &team.agents[0], "Sửa hàm mean", "python3 t.py", Some(("lead", "kế hoạch")), Some("+x"));
         assert!(p.starts_with("Bạn là agent làm việc"));
         assert!(p.contains("Báo cáo của `lead`:\nkế hoạch"));
         assert!(p.contains("- việc 6 hai dòng") && p.contains("- việc 2") && !p.contains("- việc 1"));
         assert!(!p.contains("của checker"), "an agent reads only its own memory area");
+        assert!(p.ends_with("```diff\n+x\n```"), "the change under review comes last");
         let _ = std::fs::remove_dir_all(ws);
     }
 }

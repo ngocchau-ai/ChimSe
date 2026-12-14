@@ -4383,6 +4383,7 @@ mod tests {
         assert_eq!(run_agent_step(&pool, &db_path, &job_id, &creds), "passed");
         let bodies = server.join().unwrap();
         assert!(bodies[0].contains("MARKERHANDOVER"), "the checker reads the hand-over report");
+        assert!(bodies[0].contains("+half done"), "the checker gets the change under review in its prompt");
         assert!(bodies[1].contains("MARKERFINDING"), "the coder gets the checker's findings");
         let j = crate::agent_team::job(&pool, &job_id).unwrap().unwrap();
         assert_eq!((j.status.as_str(), j.returns), ("passed", 1));
