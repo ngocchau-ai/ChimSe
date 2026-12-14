@@ -1,7 +1,7 @@
 //! Remote Telegram Gateway & Fail-Closed `PASSIVE_DATA` Firewall (`M8`).
 //!
 //! Enables two-way remote monitoring and control for the owner:
-//! - Reads `config\telegram_gateway.json` (auto-bootstrapping a safe template when absent)
+//! - Reads `config/telegram_gateway.json` (auto-bootstrapping a safe template when absent)
 //!   plus environment overrides `VIVY_TELEGRAM_BOT_TOKEN` / `TELEGRAM_BOT_TOKEN` and
 //!   `VIVY_TELEGRAM_CHAT_ID` / `TELEGRAM_CHAT_ID`.
 //! - Fail-Closed `PASSIVE_DATA` Firewall: ONLY `chat_id` values present in `allowed_chat_ids`
@@ -18,8 +18,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_TELEGRAM_CONFIG_PATH: &str = r"config\telegram_gateway.json";
-pub const DEFAULT_TELEGRAM_OUTBOX_DIR: &str = r"memory\telegram_outbox";
+pub const DEFAULT_TELEGRAM_CONFIG_PATH: &str = r"config/telegram_gateway.json";
+pub const DEFAULT_TELEGRAM_OUTBOX_DIR: &str = r"memory/telegram_outbox";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramGatewayConfig {
@@ -825,7 +825,15 @@ fn telegram_api_chat(
         name: None,
     };
     let messages = [
-        msg("system", telegram_chat_system_prompt()),
+        msg(
+            "system",
+            format!(
+                "{}\nLượt này do API ngoài `{} ({})` trả lời, không phải não Vivy. Được hỏi thì nói đúng như vậy.",
+                telegram_chat_system_prompt(),
+                entry.provider_id,
+                entry.model_name
+            ),
+        ),
         msg("user", user_text.to_string()),
     ];
     let url = format!("{}/chat/completions", entry.base_url.trim_end_matches('/'));

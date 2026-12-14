@@ -15,15 +15,15 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// Default canonical path to the compiled `Vivy-1-180B` release binary.
-pub const DEFAULT_VIVY1_EXE_PATH: &str = r"..\Vivy\target\release\vivy.exe";
+pub const DEFAULT_VIVY1_EXE_PATH: &str = r"../Vivy/target/release/vivy.exe";
 /// Default canonical `Vivy-1-180B` `.safetensors` backbone shard 0 path.
 pub const DEFAULT_VIVY1_BACKBONE_SHARD0: &str =
-    r"models\vivy1_nvme_hot_cache\backbone\shard_00000_backbone.safetensors";
+    r"models/vivy1_nvme_hot_cache/backbone/shard_00000_backbone.safetensors";
 /// Default canonical `Vivy-1-180B` `248,320`-vocab tokenizer JSON path.
 pub const DEFAULT_VIVY1_TOKENIZER_JSON: &str =
-    r"models\vivy1_nvme_hot_cache\metadata\vivy1_tokenizer.json";
+    r"models/vivy1_nvme_hot_cache/metadata/vivy1_tokenizer.json";
 /// Default NVMe hot cache containing all `52` backbone + `96` `*_base_q2.safetensors` shards & manifests.
-pub const DEFAULT_VIVY1_NVME_CACHE: &str = r"models\vivy1_nvme_hot_cache";
+pub const DEFAULT_VIVY1_NVME_CACHE: &str = r"models/vivy1_nvme_hot_cache";
 
 /// Action emitted by the 2-Pass NPS Core Supervision Gate.
 #[repr(u8)]
@@ -837,7 +837,7 @@ fn extract_routed_pod(log_text: &str) -> Option<String> {
 
 pub const SHARED_EVOLUTION_SCOREBOARD_MAGIC: [u8; 8] = *b"VVEVO001";
 pub const SHARED_EVOLUTION_LEDGER_PATH: &str =
-    r"models\vivy1_nvme_hot_cache\metadata\vivy_evolution_scoreboard.vvevo";
+    r"models/vivy1_nvme_hot_cache/metadata/vivy_evolution_scoreboard.vvevo";
 
 /// Exact 64-byte `#[repr(C)]` Sovereign 5-Axis Evolution Scoreboard mirrored zero-JSON with `Cautreo v3`.
 #[repr(C)]

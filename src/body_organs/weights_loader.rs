@@ -33,7 +33,7 @@ pub fn resolve_workspace_root() -> PathBuf {
             return p;
         }
     }
-    PathBuf::from(r"models\canonical")
+    PathBuf::from(r"models/canonical")
 }
 
 /// Parses a `.safetensors` file header (`u64` LE header length + JSON metadata)
@@ -103,7 +103,7 @@ pub fn load_neural_organ_inventory(models_dir: &Path) -> NeuralOrganInventory {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"models\vivy1_nvme_hot_cache"));
+        .unwrap_or_else(|| PathBuf::from(r"models/vivy1_nvme_hot_cache"));
 
     let specs: [(&'static str, PathBuf); 4] = [
         (

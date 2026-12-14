@@ -1635,9 +1635,11 @@ impl ApiProviderVault {
             let upstream_used = format!("{} ({})", active.provider_id, active.model_name);
             let url = format!("{}/chat/completions", active.base_url.trim_end_matches('/'));
             let health_board = self.snapshot_host_health_board(&agent_loop_cfg.workspace_root);
+            // Model API phai biet minh la ai: khong co dong nay, no tu nhan la "nao Vivy".
             let truthful_host_manifest = format!(
-                "{}\n- Ngân sách Token phiên hiện tại: `{}/{}` tokens.{}",
+                "{}\n- Não đang trả lời lượt này: API ngoài `{}`, không phải não Vivy. Được hỏi thì nói đúng như vậy.\n- Ngân sách Token phiên hiện tại: `{}/{}` tokens.{}",
                 health_board.render_compact_proprioceptive_block(),
+                upstream_used,
                 vps.governor.plan_tokens_consumed,
                 vps.governor.plan_token_quota_limit,
                 durable_fts_recall_block
@@ -1687,7 +1689,7 @@ impl ApiProviderVault {
                 start_instant: start,
                 clean_msg: clean_msg.to_string(),
                 intent_kind: "CEO_PAIR_CONVERSATION".to_string(),
-                builder_code: "VIVY_CORE_DIRECT".to_string(),
+                builder_code: "EXTERNAL_API".to_string(),
                 critic_code: "STANDBY_IDLE".to_string(),
                 stage_gate_label: "STANDBY_NO_TASK".to_string(),
                 // Hội đồng ở trạng thái chờ, không có kiểm chứng: điểm chưa đo.
@@ -4595,7 +4597,7 @@ mod tests {
 
         // 1. Live AI Thin-Router MUST NOT pre-lock intent_kind, spawn fake critics, or tick fake RAM cycles before the LLM thinks!
         assert_eq!(pending.intent_kind, "CEO_PAIR_CONVERSATION");
-        assert_eq!(pending.builder_code, "VIVY_CORE_DIRECT");
+        assert_eq!(pending.builder_code, "EXTERNAL_API");
         assert_eq!(pending.critic_code, "STANDBY_IDLE");
         assert_eq!(vps.cycle_ledger.len(), 0, "Must NOT run fake RAM autonomous cycle before LLM");
         assert_eq!(

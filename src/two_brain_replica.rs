@@ -25,11 +25,11 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_TWOBRAIN_ROOT: &str = r"2brain";
 pub const DEFAULT_REPLICA_VMC_PATH: &str =
-    r"memory\endogenous_db\vivy_2brain_cautreo_replica.vmc";
+    r"memory/endogenous_db/vivy_2brain_cautreo_replica.vmc";
 pub const DEFAULT_CAUTREO_JOURNAL_JSON_PATH: &str =
-    r"models\vivy1_nvme_hot_cache\vivy_2brain_cautreo_journal.json";
+    r"models/vivy1_nvme_hot_cache/vivy_2brain_cautreo_journal.json";
 pub const DEFAULT_REPLICA_WAL_PATH: &str =
-    r"memory\endogenous_db\vivy_2brain_cautreo_wal.log";
+    r"memory/endogenous_db/vivy_2brain_cautreo_wal.log";
 
 /// Byte-encoded retired historical marker probes (prevents literal legacy brand strings in source
 /// while preserving 100% runtime filtering of superseded historical `2brain` documents).
