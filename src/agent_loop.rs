@@ -2581,11 +2581,20 @@ fn execute_single_endogenous_tool_with_guard(
             } else {
                 None
             };
+            let reach_only = literal_ref.is_none();
             if let Some(rel) = literal_ref.or(reach_ref) {
+                // Lenh chi bi chan vi "co the cham" memory/ (ca cay, glob, bien): chi cach lam duoc,
+                // neu khong model thu lai cung lenh voi bien the khac (do that: 5 lan lien tiep).
+                let hint = if reach_only {
+                    " Cach lam duoc: list_workspace_files (tung thu muc) hoac search_workspace_text (tu an memory/); lenh shell thi ghi ro thu muc con (vd `find src -name x`), khong dung `.`, `*`, `$`, `[ ]`."
+                } else {
+                    ""
+                };
                 let err = format!(
-                    "MEMORY_GATE_DENIED: lenh `{}` cham vung bo nho rieng `{}`; nao API can chu so huu cap quyen truoc khi doc. Khong chay.",
+                    "MEMORY_GATE_DENIED: lenh `{}` cham vung bo nho rieng `{}`; nao API can chu so huu cap quyen truoc khi doc. Khong chay.{}",
                     cmd_line.chars().take(120).collect::<String>(),
-                    rel
+                    rel,
+                    hint
                 );
                 return (
                     json!({
@@ -9087,6 +9096,11 @@ fn main() {
             assert!(out.contains("MEMORY_GATE_DENIED"), "{cmd}: {out}");
         }
         assert!(!tmp.join("worktrees").join("wt_a2_shell").exists(), "nothing ran");
+        // A whole-tree line gets a way forward; a line naming memory/ does not.
+        let (out, _) = run(&api_cfg, "find . -name x");
+        assert!(out.contains("find src -name x"), "{out}");
+        let (out, _) = run(&api_cfg, "cat memory/x");
+        assert!(!out.contains("find src -name x"), "{out}");
 
         // 2. A normal command still runs for the API brain.
         let (out, tr) = run(&api_cfg, "echo a2_ok");
