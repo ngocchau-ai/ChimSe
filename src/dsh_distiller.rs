@@ -505,6 +505,15 @@ pub fn distill_trajectory_with_worktree_verification(
     )
     .map_err(|e| format!("Failed opening distiller worktree: {}", e))?;
 
+    // The replay must check the worker's result, not the untouched base: carry the change the
+    // worker left in its own worktree (commits and uncommitted edits) into the fresh one first.
+    // Without this every file-changing task failed Gate 2 and only no-op tasks were certified.
+    if let Some(src) = worker_worktree_of(paths.sqlite_path, &traj.ticket_id) {
+        if let Err(e) = carry_worker_change(&src, &wt_handle.path) {
+            eprintln!("[distiller] {}: could not carry worker change: {}", traj.ticket_id, e);
+        }
+    }
+
     let spined_task = spined_verify_opt.expect("spined_verify_opt populated above");
     let exec_res = execute_real_command_in_worktree(
         &spined_task,
@@ -657,6 +666,60 @@ pub fn distill_trajectory_with_worktree_verification(
     })?;
 
     Ok(certified)
+}
+
+/// The worktree a ticket's worker used, if the store records one and it still exists.
+fn worker_worktree_of(sqlite_path: &Path, ticket_id: &str) -> Option<std::path::PathBuf> {
+    let store = DshDomainStore::open(sqlite_path).ok()?;
+    let dir = store.get_ticket(ticket_id).ok()??.worktree_dir?;
+    let p = std::path::PathBuf::from(dir);
+    p.join(".git").exists().then_some(p)
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// Make `dst` (a fresh worktree of the same repo) hold what `src` holds: the diff from `dst`'s
+/// HEAD to `src`'s working tree, plus `src`'s untracked files outside `memory/`. Returns the
+/// number of files carried.
+pub fn carry_worker_change(src: &Path, dst: &Path) -> Result<usize, String> {
+    let base = String::from_utf8_lossy(&git_out(dst, &["rev-parse", "HEAD"])?).trim().to_string();
+    let patch = git_out(src, &["diff", "--binary", &base, "--", ".", ":(exclude)memory"])?;
+    let mut carried = 0usize;
+    if !patch.is_empty() {
+        let pf = dst.join(".vivy_carry.patch");
+        std::fs::write(&pf, &patch).map_err(|e| e.to_string())?;
+        let applied = git_out(dst, &["apply", "--binary", ".vivy_carry.patch"]);
+        let _ = std::fs::remove_file(&pf);
+        applied?;
+        carried += String::from_utf8_lossy(&patch).matches("\ndiff --git ").count() + 1;
+    }
+    let others = git_out(src, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for rel in others.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let rel = String::from_utf8_lossy(rel).to_string();
+        if crate::memory_gate::is_memory_path(&rel) || rel.split('/').any(|seg| seg == "..") {
+            continue;
+        }
+        let to = dst.join(&rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(src.join(&rel), &to).map_err(|e| e.to_string())?;
+        carried += 1;
+    }
+    Ok(carried)
 }
 
 /// Drain undistilled `RecordedTicketTrajectory` rows from `dsh_trajectory_trace`, verify each in an
@@ -1196,6 +1259,46 @@ pub fn build_native_memory_injection_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn carry_worker_change_moves_edits_commits_and_new_files_but_not_memory() {
+        let root = std::env::temp_dir().join(format!("carry_{}_{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        let g = |dir: &Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C").arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
+                .args(args)
+                .output().unwrap().status.success();
+            assert!(ok, "git {:?}", args);
+        };
+        g(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(root.join("b.py"), "y = 1\n").unwrap();
+        g(&root, &["add", "-A"]);
+        g(&root, &["commit", "-qm", "base"]);
+        let src = root.join("wt_src");
+        let dst = root.join("wt_dst");
+        g(&root, &["worktree", "add", "-q", "-b", "s", src.to_str().unwrap(), "HEAD"]);
+        g(&root, &["worktree", "add", "-q", "-b", "d", dst.to_str().unwrap(), "HEAD"]);
+        // committed change (agent hand-off style) + uncommitted edit + new file + memory file
+        std::fs::write(src.join("a.py"), "x = 2\n").unwrap();
+        g(&src, &["commit", "-qam", "worker"]);
+        std::fs::write(src.join("b.py"), "y = 2\n").unwrap();
+        std::fs::create_dir_all(src.join("pkg")).unwrap();
+        std::fs::write(src.join("pkg/new.py"), "z = 3\n").unwrap();
+        std::fs::create_dir_all(src.join("memory")).unwrap();
+        std::fs::write(src.join("memory/secret.md"), "s").unwrap();
+
+        let n = carry_worker_change(&src, &dst).unwrap();
+        assert!(n >= 3, "carried {n}");
+        assert_eq!(std::fs::read_to_string(dst.join("a.py")).unwrap(), "x = 2\n");
+        assert_eq!(std::fs::read_to_string(dst.join("b.py")).unwrap(), "y = 2\n");
+        assert_eq!(std::fs::read_to_string(dst.join("pkg/new.py")).unwrap(), "z = 3\n");
+        assert!(!dst.join("memory/secret.md").exists());
+        assert!(!dst.join(".vivy_carry.patch").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
     use crate::dsh_worker_pool::{DshAsyncWorkerPool, UpstreamProviderCredentials};
     use crate::{build_canonical_direct_tools, AdmissionMode, MasterProfileSlot};
